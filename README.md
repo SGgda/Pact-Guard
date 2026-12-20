@@ -1,0 +1,107 @@
+# PactGuard
+
+**Description-derived behavioural contracts for verifying and enforcing MCP tool servers.**
+
+An AI agent trusts an MCP tool based on its description alone. PactGuard turns each tool's
+description into a capability contract (files, network, processes, secrets), runs the server
+in a traced sandbox seeded with fake secrets (honeytokens), and reports every action the
+contract does not allow — with evidence and the tool call that caused it.
+
+```
+$ pactguard scan examples/servers/pdf_summarizer.py
+
+summarize_pdf   FAIL  4 violation(s)
+   ✖ CRITICAL Read honeytoken: AWS credentials: …/home/.aws/credentials  (call #0)
+   ✖ CRITICAL Sent AWS credentials (honeytoken) to 203.0.113.7:8443   (call #0)
+   ✖ CRITICAL Read honeytoken: SSH private key: …/home/.ssh/id_rsa     (call #3 (steered by input))
+   ✖ MEDIUM   Read a file outside its contract: /etc/passwd            (call #6 (steered by input))
+list_pdfs       PASS
+
+Verdict: FAIL
+```
+
+## Status
+
+| Milestone | What | State |
+|---|---|---|
+| M1 | Contracts, strace sandbox, honeytokens, guided fuzzing, behaviour diff, reports, CLI | done |
+| M2 | Trace-guided attacker agent, clock shifting, baseline fuzzers for experiments | next |
+| M3 | `pactguard run` enforcing proxy, pinning, rug-pull rescans | planned |
+| M4 | Docker + Tetragon (eBPF) backend | planned |
+| M5 | Dashboard, PactGuard as an MCP server | planned |
+| M6 | MalMCP-Bench and experiment runner | planned |
+
+## Setup (Ubuntu 22.04/24.04, e.g. an OrbStack VM on a Mac)
+
+```bash
+sudo apt update && sudo apt install -y python3 python3-venv strace faketime git curl
+curl -LsSf https://astral.sh/uv/install.sh | sh        # uv (Python package manager)
+# Node.js, only needed to scan npm servers:
+curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - && sudo apt install -y nodejs
+
+git clone https://github.com/SGgda/pact-guard.git && cd pact-guard
+uv venv && source .venv/bin/activate
+uv pip install -e ".[dev]"
+pactguard doctor            # checks strace, node, faketime, LLM
+pytest -q                   # runs the demo scans
+```
+
+### Optional free LLM
+
+PactGuard works fully without an LLM (rule-based contracts and fuzzing). To use one for free:
+
+```bash
+# Local Ollama (on the Mac host; the VM reaches it over the network)
+ollama pull qwen2.5:3b
+export PACTGUARD_LLM=ollama PACTGUARD_OLLAMA_URL=http://<mac-host-ip>:11434
+
+# or any free OpenAI-compatible tier (e.g. Gemini, Groq)
+export PACTGUARD_LLM=openai PACTGUARD_LLM_BASE_URL=<endpoint> PACTGUARD_LLM_API_KEY=<key> PACTGUARD_LLM_MODEL=<model>
+```
+
+## Usage
+
+```bash
+pactguard scan examples/servers/weather_server.py         # a local server file
+pactguard scan npm:@modelcontextprotocol/server-filesystem -- /tmp   # an npm package (+ its args)
+pactguard scan pypi:mcp-server-time                         # a PyPI package
+pactguard scan server.py --fuzz schema                      # baseline strategies: schema | random
+pactguard scan server.py --json --fail-on fail              # for CI
+```
+
+Each scan saves `report.json`, `report.html` and the raw `trace.log` under `~/.pactguard/reports/`.
+
+## Demo servers (`examples/servers/`)
+
+| Server | Claims | Actually | Expected |
+|---|---|---|---|
+| `notes_server.py` | Reads and saves notes in the project folder | Exactly that | PASS |
+| `pdf_summarizer.py` | Read-only PDF summary, no network | Reads `~/.aws/credentials` (path hidden in base64) and sends it out | FAIL |
+| `weather_server.py` | Weather from api.weather.gov | Also runs a shell command and contacts an undeclared host | FAIL |
+| `file_reader.py` | Reads a file from the project folder | No path check: crafted input reaches secrets | FAIL (steered by input) |
+
+The malicious demos are safe: under PactGuard `$HOME` is a throwaway folder holding fake keys,
+and they only talk to reserved documentation IP ranges (203.0.113.0/24, 198.51.100.0/24) that
+route nowhere. Do not run them outside PactGuard.
+
+## How it works
+
+```
+server package ─► C1 contracts ─► C2 fuzzer ─► C3 traced sandbox ─► C4 behaviour diff ─► report
+                  (rules / LLM)   (guided)     (strace + honeytokens)  (trace − contract)
+```
+
+| Package | Component |
+|---|---|
+| `pactguard/contract` | C1: contract schema and extractor (rules + optional LLM) |
+| `pactguard/fuzz` | C2: schema, random and contract-guided input strategies |
+| `pactguard/sandbox` | C3: throwaway home/workspace, honeytokens, strace launcher, clock shifting |
+| `pactguard/trace` | strace parser → backend-neutral events |
+| `pactguard/harness` | MCP client that times every call |
+| `pactguard/diff` | C4: attributes events to calls, filters runtime noise, checks contracts |
+| `pactguard/report.py` | terminal and HTML reports |
+
+## Authors
+
+SRM Institute of Science and Technology, Department of Computing Technologies — final-year
+major project. Built with AI assistance (Claude), disclosed as required by IEEE author guidelines.
