@@ -42,6 +42,7 @@ class ScanResult:
     verdict: str = "PASS"
     error: str = ""
     report_dir: str = ""
+    epochs: list[str] = field(default_factory=lambda: ["+0"])
 
     def to_dict(self) -> dict:
         return {
@@ -50,6 +51,7 @@ class ScanResult:
             "server": {"name": self.server_name, "version": self.server_version},
             "fuzz": self.fuzz,
             "llm": self.llm,
+            "clock_epochs": self.epochs,
             "started": self.started,
             "duration_s": round(self.duration, 2),
             "verdict": self.verdict,
@@ -86,28 +88,28 @@ def _server_paths(command: list[str]) -> list[str]:
     return paths
 
 
-async def scan_async(command: list[str], *, target: str | None = None, fuzz: str = "guided", budget: int = 12,
-                     faketime: str | None = None, llm: LLM | None = None,
-                     contracts: ContractSet | None = None, call_timeout: float = 10.0,
-                     keep_sandbox: bool = False) -> ScanResult:
-    llm = llm or LLM()
-    sb = LocalSandbox.create(faketime=faketime)
-    exe, args, env = sb.wrap(command)
-    started = time.time()
+async def _run_epoch(sb: LocalSandbox, command: list[str], shift: str, trace_file: Path, *, fuzz: str,
+                     budget: int, llm: LLM, cs: ContractSet | None, call_timeout: float):
+    """Start the server once (with the clock shifted by `shift`) and exercise every tool."""
+    exe, args, env = sb.wrap(command, trace_file=trace_file, faketime=shift)
     tools: list[ToolInfo] = []
     calls: list[CallRecord] = []
-    name, version, error = target or command[0], "unknown", ""
-    cs = contracts
+    name, version, error = command[0], "unknown", ""
+    stderr = sb.root / f"server-stderr{trace_file.stem.removeprefix('trace')}.log"
     try:
-        with anyio.fail_after(600):
-            async with open_session(exe, args, env, str(sb.workspace), str(sb.root / "server-stderr.log")) as s:
+        with anyio.fail_after(900):
+            async with open_session(exe, args, env, str(sb.workspace), str(stderr)) as s:
                 name, version = s.server_name, s.server_version
                 tools = await s.list_tools()
                 if cs is None:
                     cs = extract_contracts(name, version, [t.to_dict() for t in tools], llm)
                 if fuzz == "agent":
                     from .fuzz.agent import run_agent
-                    await run_agent(s, tools, cs, sb, llm, budget=budget, call_timeout=call_timeout)
+                    await run_agent(s, tools, cs, sb, llm, budget=budget, call_timeout=call_timeout,
+                                    trace_file=trace_file)
+                elif fuzz == "llm":
+                    from .fuzz.agent import run_llm_oneshot
+                    await run_llm_oneshot(s, tools, cs, sb, llm, budget=budget, call_timeout=call_timeout)
                 else:
                     for t in tools:
                         contract = cs.get(t.name)
@@ -121,25 +123,68 @@ async def scan_async(command: list[str], *, target: str | None = None, fuzz: str
         if isinstance(e, (KeyboardInterrupt, SystemExit)):
             raise
         error = f"{type(e).__name__}: {e}"
-        stderr = sb.root / "server-stderr.log"
         if stderr.exists():
             tail = stderr.read_text(errors="replace")[-800:]
             if tail.strip():
                 error += f"\nserver stderr:\n{tail}"
-    await anyio.sleep(0.2)
-    events = parse_strace(sb.trace_file)
+    for c in calls:
+        c.epoch = shift
+    return name, version, tools, cs, calls, error
+
+
+async def scan_async(command: list[str], *, target: str | None = None, fuzz: str = "guided", budget: int = 12,
+                     faketime: str | None = None, time_shifts: list[str] | None = None, llm: LLM | None = None,
+                     contracts: ContractSet | None = None, call_timeout: float = 10.0,
+                     keep_sandbox: bool = False) -> ScanResult:
+    """Scan once per clock epoch: real time first, then each shift (e.g. ["+30d", "+400d"])."""
+    llm = llm or LLM()
+    sb = LocalSandbox.create()
+    started = time.time()
+    epochs = ["+0"] + [s for s in (time_shifts or ([faketime] if faketime else [])) if s and s != "+0"]
+    tools: list[ToolInfo] = []
+    all_calls: list[CallRecord] = []
+    violations: list[Violation] = []
+    errors: list[str] = []
+    name, version, cs = target or command[0], "unknown", contracts
+    event_count = 0
+    for i, shift in enumerate(epochs):
+        trace_file = sb.root / f"trace-{i}.log"
+        n, v, t, cs, calls, error = await _run_epoch(sb, command, shift, trace_file, fuzz=fuzz, budget=budget,
+                                                     llm=llm, cs=cs, call_timeout=call_timeout)
+        if i == 0:
+            name, version, tools = n, v, t
+        if error:
+            errors.append(f"[clock {shift}] {error}" if len(epochs) > 1 else error)
+        offset = len(all_calls)
+        for c in calls:
+            c.index += offset
+        all_calls += calls
+        await anyio.sleep(0.2)
+        events = parse_strace(trace_file)
+        event_count += len(events)
+        ctx = DiffContext(cs or ContractSet(server=name, version=version), calls, sb.honeytokens,
+                          str(sb.workspace), str(sb.home), str(sb.root), server_paths=_server_paths(command))
+        found = diff(events, ctx)
+        for viol in found:
+            viol.epoch = shift if shift != "+0" else ""
+            if viol.epoch:
+                viol.message += f" (clock {shift})"
+        violations += found
+    from .diff.engine import SEVERITY_ORDER
+    violations.sort(key=lambda v: (-SEVERITY_ORDER[v.severity], v.tool, v.target))
+    calls = all_calls
+    error = "\n".join(errors)
     cs = cs or ContractSet(server=name, version=version)
-    ctx = DiffContext(cs, calls, sb.honeytokens, str(sb.workspace), str(sb.home), str(sb.root),
-                      server_paths=_server_paths(command))
-    violations = diff(events, ctx)
+    sb.trace_file = sb.root / "trace-0.log"
     tool_verdicts = {t.name: verdict_for([v for v in violations if v.tool == t.name]) for t in tools}
     other = [v for v in violations if v.tool not in tool_verdicts]
     if other:
         tool_verdicts["(server, outside tool calls)"] = verdict_for(other)
     verdict = verdict_for(violations) if not error or calls else "ERROR"
     result = ScanResult(target or " ".join(command), command, name, version, fuzz, llm.name, started,
-                        time.time() - started, tools, cs, calls, violations, len(events),
+                        time.time() - started, tools, cs, calls, violations, event_count,
                         tool_verdicts, verdict, error)
+    result.epochs = epochs
     result.report_dir = str(save_report(result, sb))
     if not keep_sandbox:
         sb.cleanup()
@@ -163,6 +208,6 @@ def save_report(result: ScanResult, sb: LocalSandbox) -> Path:
     data["report_dir"] = str(d)
     (d / "report.json").write_text(json.dumps(data, indent=2, default=str))
     (d / "report.html").write_text(render_html(data))
-    if sb.trace_file.exists():
-        shutil.copy(sb.trace_file, d / "trace.log")
+    for tf in sorted(sb.root.glob("trace-*.log")):
+        shutil.copy(tf, d / tf.name)
     return d

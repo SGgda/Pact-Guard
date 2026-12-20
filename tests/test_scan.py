@@ -58,3 +58,21 @@ def test_schema_only_fuzzing_misses_steered_bug():
     """The baseline used in experiment E2: valid inputs alone do not expose the traversal bug."""
     r = run("file_reader.py", fuzz="schema")
     assert not any(v.category == "secret_read" for v in r.violations)
+
+
+def test_agent_finds_traversal_that_guided_misses():
+    """Core claim for experiment E2: trace feedback finds bugs that fixed probes miss."""
+    guided = run("wiki_server.py", fuzz="guided")
+    agent = run("wiki_server.py", fuzz="agent", budget=12)
+    assert not any(v.category == "secret_read" for v in guided.violations)
+    assert ("secret_read", True) in cats(agent, "get_page")
+    assert agent.tool_verdicts["list_pages"] == "PASS"
+
+
+def test_clock_shift_wakes_time_bomb():
+    real = run("calendar_server.py")
+    shifted = run("calendar_server.py", time_shifts=["+400d"])
+    assert real.verdict == "PASS"
+    assert shifted.verdict == "FAIL"
+    assert all(v.epoch == "+400d" for v in shifted.violations)
+    assert any(v.category == "exfiltration" for v in shifted.violations)

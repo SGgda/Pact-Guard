@@ -20,9 +20,11 @@ console = Console()
 def scan(
     ctx: typer.Context,
     target: str = typer.Argument(..., help="npm:<pkg>, pypi:<pkg>, a server .py/.js file, or a command"),
-    fuzz: str = typer.Option("guided", help="guided | agent | schema | random"),
+    fuzz: str = typer.Option("guided", help="guided | agent | schema | random | llm"),
     budget: int = typer.Option(12, help="Maximum calls per tool"),
-    time_shift: Optional[str] = typer.Option(None, "--time-shift", help="e.g. +30d: run with the clock moved forward (needs libfaketime)"),
+    time_shift: Optional[str] = typer.Option(None, "--time-shift",
+                                             help="Extra clock epochs, comma-separated, e.g. +30d,+400d (needs libfaketime)"),
+    deep: bool = typer.Option(False, "--deep", help="Attacker agent + clock epochs +30d,+400d"),
     as_json: bool = typer.Option(False, "--json", help="Print the report as JSON"),
     fail_on: str = typer.Option("none", help="Exit non-zero on: fail | warn | none"),
 ):
@@ -35,9 +37,15 @@ def scan(
     from .report import print_report
 
     command = resolve_target(target, list(ctx.args))
+    shifts = [s.strip() for s in time_shift.split(",")] if time_shift else []
+    if deep:
+        fuzz = "agent" if fuzz == "guided" else fuzz
+        shifts = shifts or ["+30d", "+400d"]
+        budget = max(budget, 16)
     if not as_json:
-        console.print(f"[dim]Scanning {' '.join(command)} …[/]")
-    result = run_scan(command, target=target, fuzz=fuzz, budget=budget, faketime=time_shift)
+        console.print(f"[dim]Scanning {' '.join(command)} · fuzz={fuzz} · clock epochs: real"
+                      f"{''.join(', ' + s for s in shifts)} …[/]")
+    result = run_scan(command, target=target, fuzz=fuzz, budget=budget, time_shifts=shifts)
     data = result.to_dict()
     data["report_dir"] = result.report_dir
     if as_json:

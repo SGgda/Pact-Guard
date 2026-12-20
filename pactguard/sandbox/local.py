@@ -53,8 +53,15 @@ class LocalSandbox:
         ht = plant(home, workspace)
         return cls(root, home, workspace, root / "trace.log", ht, faketime)
 
-    def wrap(self, command: list[str]) -> tuple[str, list[str], dict[str, str]]:
-        """Return (executable, args, env) that start `command` traced inside the sandbox."""
+    def wrap(self, command: list[str], trace_file: Path | None = None,
+             faketime: str | None = None) -> tuple[str, list[str], dict[str, str]]:
+        """Return (executable, args, env) that start `command` traced inside the sandbox.
+
+        Clock shifting is applied to the server only (through `env LD_PRELOAD=...` inside
+        strace), so strace's own timestamps stay real and events still line up with calls.
+        """
+        trace_file = trace_file or self.trace_file
+        faketime = faketime if faketime is not None else self.faketime
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": str(self.home),
@@ -66,13 +73,13 @@ class LocalSandbox:
             **self.extra_env,
         }
         (self.root / "tmp").mkdir(exist_ok=True)
-        if self.faketime:
+        if faketime and faketime not in ("+0", "0", "+0d"):
             lib = _find_faketime()
-            if lib:
-                env["LD_PRELOAD"] = lib
-                env["FAKETIME"] = self.faketime
+            if not lib:
+                raise RuntimeError("Clock shifting needs libfaketime. On Ubuntu: sudo apt install faketime")
+            command = ["env", f"LD_PRELOAD={lib}", f"FAKETIME={faketime}", "FAKETIME_DONT_FAKE_MONOTONIC=1", *command]
         args = ["-f", "-ttt", "-yy", "-s", "512", "-e", f"trace={STRACE_SYSCALLS}",
-                "-o", str(self.trace_file), "--", *command]
+                "-o", str(trace_file), "--", *command]
         return "strace", args, env
 
     def cleanup(self) -> None:

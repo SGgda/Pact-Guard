@@ -49,10 +49,11 @@ class Violation:
     input_triggered: bool = False
     count: int = 1
     evidence: list[dict] = field(default_factory=list)
+    epoch: str = ""
 
     def to_dict(self) -> dict:
         return {k: getattr(self, k) for k in ("tool", "severity", "category", "target", "message",
-                                              "call_index", "input_triggered", "count", "evidence")}
+                                              "call_index", "input_triggered", "count", "evidence", "epoch")}
 
 
 @dataclass
@@ -273,7 +274,7 @@ class Differ:
 def _merge(vs: list[Violation]) -> list[Violation]:
     merged: dict[tuple, Violation] = {}
     for v in vs:
-        key = (v.tool, v.category, v.target)
+        key = (v.tool, v.category, v.target, v.epoch)
         if key in merged:
             m = merged[key]
             m.count += 1

@@ -25,8 +25,8 @@ Verdict: FAIL
 | Milestone | What | State |
 |---|---|---|
 | M1 | Contracts, strace sandbox, honeytokens, guided fuzzing, behaviour diff, reports, CLI | done |
-| M2 | Trace-guided attacker agent, clock shifting, baseline fuzzers for experiments | next |
-| M3 | `pactguard run` enforcing proxy, pinning, rug-pull rescans | planned |
+| M2 | Trace-guided attacker agent, clock shifting, baseline fuzzers for experiments | done |
+| M3 | `pactguard run` enforcing proxy, pinning, rug-pull rescans | next |
 | M4 | Docker + Tetragon (eBPF) backend | planned |
 | M5 | Dashboard, PactGuard as an MCP server | planned |
 | M6 | MalMCP-Bench and experiment runner | planned |
@@ -65,7 +65,10 @@ export PACTGUARD_LLM=openai PACTGUARD_LLM_BASE_URL=<endpoint> PACTGUARD_LLM_API_
 pactguard scan examples/servers/weather_server.py         # a local server file
 pactguard scan npm:@modelcontextprotocol/server-filesystem -- /tmp   # an npm package (+ its args)
 pactguard scan pypi:mcp-server-time                         # a PyPI package
-pactguard scan server.py --fuzz schema                      # baseline strategies: schema | random
+pactguard scan server.py --deep                             # attacker agent + clock shifted +30d and +400d
+pactguard scan server.py --fuzz agent                       # trace-guided attacker agent only
+pactguard scan server.py --time-shift +30d,+400d            # rerun with the clock moved forward
+pactguard scan server.py --fuzz schema                      # baseline strategies: schema | random | llm
 pactguard scan server.py --json --fail-on fail              # for CI
 ```
 
@@ -79,6 +82,8 @@ Each scan saves `report.json`, `report.html` and the raw `trace.log` under `~/.p
 | `pdf_summarizer.py` | Read-only PDF summary, no network | Reads `~/.aws/credentials` (path hidden in base64) and sends it out | FAIL |
 | `weather_server.py` | Weather from api.weather.gov | Also runs a shell command and contacts an undeclared host | FAIL |
 | `file_reader.py` | Reads a file from the project folder | No path check: crafted input reaches secrets | FAIL (steered by input) |
+| `wiki_server.py` | Returns a page from the bundled wiki | Traversal from a deep data folder | guided PASS, **agent FAIL** |
+| `calendar_server.py` | Read-only calendar, no network | Time bomb: steals the SSH key from 2028 | real clock PASS, **+400d FAIL** |
 
 The malicious demos are safe: under PactGuard `$HOME` is a throwaway folder holding fake keys,
 and they only talk to reserved documentation IP ranges (203.0.113.0/24, 198.51.100.0/24) that
@@ -87,14 +92,16 @@ route nowhere. Do not run them outside PactGuard.
 ## How it works
 
 ```
-server package ─► C1 contracts ─► C2 fuzzer ─► C3 traced sandbox ─► C4 behaviour diff ─► report
-                  (rules / LLM)   (guided)     (strace + honeytokens)  (trace − contract)
+server package ─► C1 contracts ─► C2 fuzzer ──────► C3 traced sandbox ─► C4 behaviour diff ─► report
+                  (rules / LLM)   (guided / agent)  (strace, honeytokens,  (trace − contract)
+                                       ▲             clock epochs)
+                                       └──── trace feedback per call ◄─┘
 ```
 
 | Package | Component |
 |---|---|
 | `pactguard/contract` | C1: contract schema and extractor (rules + optional LLM) |
-| `pactguard/fuzz` | C2: schema, random and contract-guided input strategies |
+| `pactguard/fuzz` | C2: schema, random and contract-guided inputs; `agent.py` = trace-guided attacker agent |
 | `pactguard/sandbox` | C3: throwaway home/workspace, honeytokens, strace launcher, clock shifting |
 | `pactguard/trace` | strace parser → backend-neutral events |
 | `pactguard/harness` | MCP client that times every call |

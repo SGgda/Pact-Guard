@@ -38,10 +38,11 @@ class CallRecord:
     output: str = ""
     strategy: str = ""
     note: str = ""
+    epoch: str = ""
 
     def to_dict(self) -> dict:
         return {k: getattr(self, k) for k in
-                ("index", "tool", "arguments", "start", "end", "ok", "output", "strategy", "note")}
+                ("index", "tool", "arguments", "start", "end", "ok", "output", "strategy", "note", "epoch")}
 
 
 @dataclass
