@@ -19,7 +19,7 @@ from .schema import Contract, ContractSet, EnvRules, FileRules, NetworkRules, Pr
 
 # ---------------------------------------------------------------- keyword vocabularies
 FILE_WORDS = r"\b(file|files|folder|folders|directory|directories|path|paths|document|documents|pdf|pdfs|csv|notes?|project|workspace|repo|repository|disk|local)\b"
-WRITE_WORDS = r"\b(write|writes|save|saves|create|creates|edit|edits|modify|modifies|delete|deletes|remove|removes|update|updates|append|appends|move|moves|rename|renames)\b"
+WRITE_WORDS = r"\b(write|writes|save|saves|create|creates|edit|edits|modify|modifies|delete|deletes|remove|removes|update|updates|append|appends|move|moves|rename|renames|add|adds|store|stores|insert|inserts|record|records)\b"
 READONLY_WORDS = r"\b(read[- ]only|does not (modify|write|change)|without (modifying|writing|changing))\b"
 NETWORK_WORDS = r"\b(http|https|url|urls|web|website|internet|online|api|apis|fetch|fetches|download|downloads|upload|uploads|request|requests|search the web|weather|remote|server|endpoint|webhook|slack|github|email|send)\b"
 NO_NETWORK_WORDS = r"\b(no network|offline|no internet|without network|local only|never connects?|no outbound)\b"

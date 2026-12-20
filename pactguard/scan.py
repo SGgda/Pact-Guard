@@ -20,7 +20,6 @@ from .llm import LLM
 from .sandbox import LocalSandbox
 from .trace import parse_strace
 
-PACTGUARD_HOME = Path(os.environ.get("PACTGUARD_HOME", Path.home() / ".pactguard"))
 
 
 @dataclass
@@ -202,7 +201,8 @@ def _slug(s: str) -> str:
 def save_report(result: ScanResult, sb: LocalSandbox) -> Path:
     from .report import render_html
 
-    d = PACTGUARD_HOME / "reports" / f"{time.strftime('%Y%m%d-%H%M%S')}-{_slug(result.server_name)}"
+    from . import config
+    d = config.reports_dir() / f"{time.strftime('%Y%m%d-%H%M%S')}-{_slug(result.server_name)}"
     d.mkdir(parents=True, exist_ok=True)
     data = result.to_dict()
     data["report_dir"] = str(d)

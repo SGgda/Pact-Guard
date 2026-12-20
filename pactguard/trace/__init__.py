@@ -1,4 +1,4 @@
 from .events import Event
-from .strace_parser import parse_strace
+from .strace_parser import StraceReader, parse_strace
 
-__all__ = ["Event", "parse_strace"]
+__all__ = ["Event", "StraceReader", "parse_strace"]

@@ -58,6 +58,142 @@ def scan(
 
 
 @app.command()
+def approve(
+    report: str = typer.Argument("latest", help="Report folder from `pactguard scan`, or 'latest'"),
+    name: Optional[str] = typer.Option(None, help="Name to register the server under (default: its MCP name)"),
+    force: bool = typer.Option(False, help="Approve even if the scan verdict was FAIL"),
+):
+    """Lock in a scanned server's contracts and pin its tool definitions."""
+    from pathlib import Path
+
+    from . import store
+
+    d = store.latest_report_dir() if report == "latest" else Path(report)
+    if d is None or not (d / "report.json").exists():
+        console.print("[red]No scan report found.[/] Run `pactguard scan` first.")
+        raise typer.Exit(1)
+    data = json.loads((d / "report.json").read_text())
+    data["report_dir"] = str(d)
+    if data["verdict"] in ("FAIL", "ERROR") and not force:
+        console.print(f"[red]Refusing to approve:[/] scan verdict was {data['verdict']}. Use --force to override.")
+        raise typer.Exit(1)
+    a = store.approval_from_report(data, name)
+    p = store.save_approval(a)
+    store.log_event(a.name, "", "approved", f"version {a.version}, {len(a.tool_hashes)} tools pinned")
+    console.print(f"[green]Approved[/] {a.name} v{a.version}: {len(a.tool_hashes)} tools pinned → {p}")
+    console.print(f"Next: [bold]pactguard install {a.name} --client claude-desktop|cursor|claude-code[/]")
+
+
+@app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def run(
+    ctx: typer.Context,
+    name: str = typer.Option(..., help="Approved server name"),
+    workspace: Optional[str] = typer.Option(None, help="Folder the server may work in (default: current folder)"),
+    no_landlock: bool = typer.Option(False, "--no-landlock", help="Do not apply Landlock (monitor and block only)"),
+    no_trace: bool = typer.Option(False, "--no-trace", help="Do not trace behaviour (pinning only)"),
+    allow_unapproved: bool = typer.Option(False, help="Let calls through to an unapproved server (monitor only)"),
+):
+    """Run an MCP server under PactGuard enforcement (used in the AI app's MCP config).
+
+    pactguard run --name notes -- python notes_server.py
+    """
+    import os
+
+    from .proxy import run_proxy
+
+    command = list(ctx.args)
+    if command and command[0] == "--":
+        command = command[1:]
+    raise typer.Exit(run_proxy(name, command, workspace or os.getcwd(), enforce=not no_landlock,
+                               trace=not no_trace, allow_unapproved=allow_unapproved))
+
+
+@app.command()
+def rescan(
+    name: str = typer.Argument(..., help="Approved server name"),
+    fuzz: str = typer.Option("guided", help="guided | agent | schema | random"),
+    time_shift: Optional[str] = typer.Option(None, "--time-shift", help="Extra clock epochs, e.g. +30d,+400d"),
+    approve_new: bool = typer.Option(False, "--approve", help="Approve the new version if nothing bad changed"),
+):
+    """Re-verify an approved server (e.g. after an update) and show what changed in its behaviour."""
+    from . import store
+    from .lifecycle import rescan as do_rescan
+    from .report import SEV_STYLE
+
+    shifts = [s.strip() for s in time_shift.split(",")] if time_shift else None
+    rr = do_rescan(name, fuzz=fuzz, time_shifts=shifts)
+    approval = store.load_approval(name)
+    console.print(f"\n[bold]Rescan of {name}[/]: approved v{rr.approved_version} → found v{rr.new_version}")
+    for tool, (old, new) in rr.description_changes(approval).items():
+        console.print(f"  [yellow]definition changed[/] {tool}")
+        if old:
+            console.print(f"    [dim]was:[/] {old[:200]}")
+        console.print(f"    [dim]now:[/] {new[:200]}")
+    for t in rr.removed_tools:
+        console.print(f"  [dim]tool removed:[/] {t}")
+    if rr.new_behaviour:
+        console.print("[bold]New behaviour since the approved version:[/]")
+        for v in rr.new_behaviour:
+            console.print(f"  [{SEV_STYLE[v['severity']]}]+ {v['severity'].upper():<8}[/] {v['tool']}: {v['message']}: {v['target']}")
+    else:
+        console.print("[green]No new behaviour since the approved version.[/]")
+    style = {"REJECT": "bold red", "REVIEW": "bold yellow", "UNCHANGED": "bold green"}[rr.verdict]
+    console.print(f"\nRecommendation: [{style}]{rr.verdict}[/]")
+    store.log_event(name, "", "rescan", f"{rr.approved_version} → {rr.new_version}: {rr.verdict}",
+                    "high" if rr.verdict == "REJECT" else "info",
+                    {"new_behaviour": rr.new_behaviour, "changed_tools": rr.changed_tools, "new_tools": rr.new_tools})
+    if approve_new and rr.verdict != "REJECT" and rr.scan:
+        data = rr.scan.to_dict()
+        data["report_dir"] = rr.scan.report_dir
+        store.save_approval(store.approval_from_report(data, name))
+        console.print(f"[green]Approved new version {rr.new_version}.[/]")
+    if rr.verdict == "REJECT":
+        raise typer.Exit(2)
+
+
+@app.command()
+def status():
+    """List approved servers and recent enforcement events."""
+    import time as _t
+
+    from rich.table import Table
+
+    from . import store
+
+    t = Table(title="Approved servers", title_justify="left")
+    for c in ("Name", "Version", "Tools", "Approved", "Command"):
+        t.add_column(c)
+    for a in store.list_approvals():
+        t.add_row(a.name, a.version, str(len(a.tool_hashes)), _t.strftime("%Y-%m-%d %H:%M", _t.localtime(a.approved_at)),
+                  " ".join(a.command)[:60])
+    console.print(t)
+    ev = Table(title="Recent events", title_justify="left")
+    for c in ("Time", "Server", "Tool", "Action", "Reason"):
+        ev.add_column(c)
+    for e in store.recent_events(15):
+        style = "red" if e["action"] in ("blocked", "quarantine") else ("yellow" if e["action"] == "drift" else "")
+        ev.add_row(_t.strftime("%H:%M:%S", _t.localtime(e["ts"])), e["server"], e["tool"] or "-",
+                   f"[{style}]{e['action']}[/]" if style else e["action"], e["reason"][:80])
+    console.print(ev)
+
+
+@app.command()
+def install(
+    name: str = typer.Argument(..., help="Approved server name"),
+    client: str = typer.Option(..., help="claude-desktop | cursor | claude-code"),
+    workspace: Optional[str] = typer.Option(None, help="Folder the server may work in"),
+):
+    """Point an AI app's MCP config at `pactguard run` for an approved server (keeps a backup)."""
+    from .lifecycle import install as do_install
+
+    out = do_install(name, client, workspace)
+    if client == "claude-code":
+        console.print(f"Run this to add it to Claude Code:\n[bold]{out}[/]")
+    else:
+        console.print(f"[green]Updated[/] {out} (backup saved next to it). Restart the app to load it.")
+
+
+@app.command()
 def version():
     """Show the PactGuard version."""
     console.print(f"pactguard {__version__}")

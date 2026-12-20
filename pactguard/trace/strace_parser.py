@@ -54,8 +54,10 @@ def parse_line_call(pid: int, ts: float, name: str, args: str, result: str) -> E
                 path = os.path.normpath(os.path.join(cwd.group(1), path))
         flags = args[q.end():]
         write = name == "creat" or any(f in flags for f in WRITE_FLAGS)
+        err = re.search(r"-1 (E[A-Z]+)", result)
         return Event(ts, pid, "file_write" if write else "file_read", path,
-                     detail=flags.strip(", ").split(",")[0] if flags else "", ok=ok)
+                     detail=flags.strip(", ").split(",")[0] if flags else "", ok=ok,
+                     extra={"errno": err.group(1)} if err else {})
     if name in ("unlink", "unlinkat", "rename", "renameat", "renameat2", "mkdir", "mkdirat"):
         q = QUOTED.search(args)
         if not q:
@@ -97,33 +99,60 @@ def parse_line_call(pid: int, ts: float, name: str, args: str, result: str) -> E
     return None
 
 
-def parse_strace(path: str | Path) -> list[Event]:
-    events: list[Event] = []
-    pending: dict[int, tuple[float, str]] = {}
-    try:
-        lines = Path(path).read_text(errors="replace").splitlines()
-    except FileNotFoundError:
+class StraceReader:
+    """Parses strace output incrementally (the runtime proxy reads the live log)."""
+
+    def __init__(self, path: str | Path | None = None):
+        self.path = Path(path) if path else None
+        self.offset = 0
+        self.partial = ""
+        self.pending: dict[int, tuple[float, str]] = {}
+
+    def feed(self, text: str) -> list[Event]:
+        events: list[Event] = []
+        text = self.partial + text
+        lines = text.split("\n")
+        self.partial = lines.pop()  # last piece may be an incomplete line
+        for raw in lines:
+            ev = self._line(raw)
+            if ev:
+                events.append(ev)
         return events
-    for raw in lines:
+
+    def read_new(self) -> list[Event]:
+        if not self.path or not self.path.exists():
+            return []
+        with open(self.path, "r", errors="replace") as f:
+            f.seek(self.offset)
+            chunk = f.read()
+            self.offset = f.tell()
+        return self.feed(chunk)
+
+    def _line(self, raw: str) -> Event | None:
         m = LINE.match(raw)
         if not m:
-            continue
+            return None
         pid, ts, body = int(m.group(1)), float(m.group(2)), m.group(3)
         if body.startswith(("---", "+++")):
-            continue
+            return None
         if body.endswith(UNFINISHED):
-            pending[pid] = (ts, body[: -len(UNFINISHED)])
-            continue
+            self.pending[pid] = (ts, body[: -len(UNFINISHED)])
+            return None
         r = RESUMED.match(body)
         if r:
-            if pid not in pending:
-                continue
-            ts0, start = pending.pop(pid)
+            if pid not in self.pending:
+                return None
+            ts0, start = self.pending.pop(pid)
             body, ts = start + r.group(2), ts0
         c = CALL.match(body)
         if not c:
-            continue
-        ev = parse_line_call(pid, ts, c.group(1), c.group(2), c.group(3))
-        if ev:
-            events.append(ev)
-    return events
+            return None
+        return parse_line_call(pid, ts, c.group(1), c.group(2), c.group(3))
+
+
+def parse_strace(path: str | Path) -> list[Event]:
+    try:
+        text = Path(path).read_text(errors="replace")
+    except FileNotFoundError:
+        return []
+    return StraceReader().feed(text + "\n")

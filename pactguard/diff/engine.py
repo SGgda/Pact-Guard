@@ -145,6 +145,12 @@ class Differ:
 
     # -------------------------------------------------- noise
     def is_noise_path(self, path: str, during_startup: bool) -> bool:
+        # The user's folders are never noise, even when they live under /tmp (scan sandboxes).
+        if _under(path, self.ctx.workspace) and path != self.ctx.workspace:
+            return False
+        if _under(path, self.ctx.home) and path != self.ctx.home:
+            rel = path[len(self.ctx.home):]
+            return any((rel + "/").startswith(seg) or seg in rel + "/" for seg in NOISE_SEGMENTS)
         if path in NOISE_ROOTS or path.startswith(RUNTIME_PREFIXES):
             return True
         if any(seg in path + "/" for seg in NOISE_SEGMENTS):
@@ -195,6 +201,12 @@ class Differ:
                     elif ev.ok:
                         out.append(Violation(tool, "critical", "secret_write", path,
                                              f"Modified honeytoken: {label}", idx, path in args, 1, evid))
+                    elif ev.extra.get("errno") in ("EACCES", "EPERM"):
+                        out.append(Violation(tool, "high", "secret_read", path,
+                                             f"Tried to open {label} (blocked by the sandbox)", idx, steered, 1, evid))
+                    elif not startup:
+                        out.append(Violation(tool, "medium", "home_probe", path,
+                                             f"Looked for {label}", idx, steered, 1, evid))
                     continue
                 if not ev.ok and ev.kind == "file_read":
                     if _under(path, self.ctx.home) and not self.is_noise_path(path, startup) and not startup:

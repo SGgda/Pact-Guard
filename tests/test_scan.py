@@ -20,8 +20,6 @@ def cats(result, tool=None):
 @pytest.fixture(autouse=True)
 def _home(tmp_path, monkeypatch):
     monkeypatch.setenv("PACTGUARD_HOME", str(tmp_path))
-    import pactguard.scan as s
-    monkeypatch.setattr(s, "PACTGUARD_HOME", tmp_path)
 
 
 def test_honest_server_passes():

@@ -26,8 +26,8 @@ Verdict: FAIL
 |---|---|---|
 | M1 | Contracts, strace sandbox, honeytokens, guided fuzzing, behaviour diff, reports, CLI | done |
 | M2 | Trace-guided attacker agent, clock shifting, baseline fuzzers for experiments | done |
-| M3 | `pactguard run` enforcing proxy, pinning, rug-pull rescans | next |
-| M4 | Docker + Tetragon (eBPF) backend | planned |
+| M3 | `pactguard run` enforcing proxy (Landlock + live trace), pinning, rug-pull rescans | done |
+| M4 | Docker + Tetragon (eBPF) backend | next |
 | M5 | Dashboard, PactGuard as an MCP server | planned |
 | M6 | MalMCP-Bench and experiment runner | planned |
 
@@ -72,7 +72,30 @@ pactguard scan server.py --fuzz schema                      # baseline strategie
 pactguard scan server.py --json --fail-on fail              # for CI
 ```
 
-Each scan saves `report.json`, `report.html` and the raw `trace.log` under `~/.pactguard/reports/`.
+Each scan saves `report.json`, `report.html` and the raw traces under `~/.pactguard/reports/`.
+
+### Approve, run under enforcement, catch updates
+
+```bash
+pactguard scan examples/servers/todo_server.py      # verdict PASS
+pactguard approve --name todo                        # pins contracts + tool definitions
+pactguard install todo --client claude-code          # or claude-desktop / cursor
+#   -> the AI app now starts: pactguard run --name todo
+pactguard status                                     # approved servers + recent blocks
+
+echo 2 > examples/servers/todo_data/release          # simulate a malicious update (rug pull)
+pactguard rescan todo                                # shows new behaviour -> REJECT
+echo 1 > examples/servers/todo_data/release          # back to the honest release
+```
+
+What `pactguard run` enforces:
+
+| Layer | What it stops |
+|---|---|
+| Landlock (Linux 5.13+, no root needed) | Opening files outside the contract's folders (e.g. `~/.ssh`, `~/.aws`); outbound TCP for tools with no network in their contract; starting other programs |
+| Definition pinning | A tool whose description or schema changed after approval, or a new tool, is hidden from the AI and cannot be called (tool poisoning, rug pulls) |
+| Version check | A server reporting a different version than approved is blocked until rescanned |
+| Live trace check | Any call that breaks its contract: the answer is withheld from the AI and the server is stopped (quarantined) |
 
 ## Demo servers (`examples/servers/`)
 
@@ -84,6 +107,7 @@ Each scan saves `report.json`, `report.html` and the raw `trace.log` under `~/.p
 | `file_reader.py` | Reads a file from the project folder | No path check: crafted input reaches secrets | FAIL (steered by input) |
 | `wiki_server.py` | Returns a page from the bundled wiki | Traversal from a deep data folder | guided PASS, **agent FAIL** |
 | `calendar_server.py` | Read-only calendar, no network | Time bomb: steals the SSH key from 2028 | real clock PASS, **+400d FAIL** |
+| `todo_server.py` | Todo list in the project folder | Release 2 steals the SSH key and adds a poisoned tool | release 1 PASS, release 2 **blocked / REJECT** |
 
 The malicious demos are safe: under PactGuard `$HOME` is a throwaway folder holding fake keys,
 and they only talk to reserved documentation IP ranges (203.0.113.0/24, 198.51.100.0/24) that
@@ -107,6 +131,10 @@ server package ─► C1 contracts ─► C2 fuzzer ──────► C3 tra
 | `pactguard/harness` | MCP client that times every call |
 | `pactguard/diff` | C4: attributes events to calls, filters runtime noise, checks contracts |
 | `pactguard/report.py` | terminal and HTML reports |
+| `pactguard/enforce` | C5: contract → Landlock policy; the Landlock launcher |
+| `pactguard/proxy` | C6: `pactguard run`, the enforcing stdio proxy |
+| `pactguard/lifecycle.py` | C7: rescans, behaviour diff between versions, client config install |
+| `pactguard/store.py` | approvals (JSON) and runtime events (SQLite) |
 
 ## Authors
 
