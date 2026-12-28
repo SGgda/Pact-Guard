@@ -39,8 +39,8 @@ class LocalSandbox:
     extra_env: dict[str, str] = field(default_factory=dict)
 
     @classmethod
-    def create(cls, faketime: str | None = None) -> "LocalSandbox":
-        if shutil.which("strace") is None:
+    def create(cls, faketime: str | None = None, backend: str = "strace") -> "LocalSandbox":
+        if backend == "strace" and shutil.which("strace") is None:
             raise RuntimeError("strace is not installed. On Ubuntu: sudo apt install strace")
         root = Path(tempfile.mkdtemp(prefix="pactguard-"))
         home, workspace = root / "home", root / "workspace"
@@ -54,7 +54,7 @@ class LocalSandbox:
         return cls(root, home, workspace, root / "trace.log", ht, faketime)
 
     def wrap(self, command: list[str], trace_file: Path | None = None,
-             faketime: str | None = None) -> tuple[str, list[str], dict[str, str]]:
+             faketime: str | None = None, tracer=None) -> tuple[str, list[str], dict[str, str]]:
         """Return (executable, args, env) that start `command` traced inside the sandbox.
 
         Clock shifting is applied to the server only (through `env LD_PRELOAD=...` inside
@@ -78,6 +78,10 @@ class LocalSandbox:
             if not lib:
                 raise RuntimeError("Clock shifting needs libfaketime. On Ubuntu: sudo apt install faketime")
             command = ["env", f"LD_PRELOAD={lib}", f"FAKETIME={faketime}", "FAKETIME_DONT_FAKE_MONOTONIC=1", *command]
+        if tracer is not None:  # eBPF backend: the server starts paused behind a gate
+            import sys as _sys
+            command = tracer.wrap(command, _sys.executable)
+            return command[0], command[1:], env
         args = ["-f", "-ttt", "-yy", "-s", "512", "-e", f"trace={STRACE_SYSCALLS}",
                 "-o", str(trace_file), "--", *command]
         return "strace", args, env

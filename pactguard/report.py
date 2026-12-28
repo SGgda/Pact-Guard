@@ -16,7 +16,8 @@ SEV_STYLE = {"critical": "bold red", "high": "red", "medium": "yellow", "low": "
 def print_report(data: dict, console: Console | None = None) -> None:
     c = console or Console()
     srv = data["server"]
-    c.print(f"\n[bold]PactGuard scan[/] · {srv['name']} {srv['version']} · fuzz={data['fuzz']} · llm={data['llm']}")
+    c.print(f"\n[bold]PactGuard scan[/] · {srv['name']} {srv['version']} · fuzz={data['fuzz']} · "
+            f"backend={data.get('backend', 'strace')} · llm={data['llm']}")
     c.print(f"{len(data['tools'])} tools · {len(data['calls'])} calls · {data['event_count']} traced events · "
             f"{data['duration_s']} s")
     if data.get("error"):
@@ -82,7 +83,7 @@ code,pre{{font:13px ui-monospace,monospace}} pre{{background:#f3f5f8;padding:10p
 .desc{{color:#444;font-style:italic}} .amb{{color:#b26a00;margin:4px 0}} summary{{cursor:pointer;padding:6px 0}}
 </style></head><body><main>
 <h1>PactGuard scan · {e(srv['name'])} {e(srv['version'])}</h1>
-<div class="meta">{e(time.strftime('%Y-%m-%d %H:%M', time.localtime(data['started'])))} · fuzzing: {e(data['fuzz'])} · LLM: {e(data['llm'])} ·
+<div class="meta">{e(time.strftime('%Y-%m-%d %H:%M', time.localtime(data['started'])))} · fuzzing: {e(data['fuzz'])} · tracing: {e(data.get('backend', 'strace'))} · LLM: {e(data['llm'])} ·
 {len(data['tools'])} tools · {len(data['calls'])} calls · {data['event_count']} traced events · {data['duration_s']} s</div>
 <div class="verdict">{e(v)}</div>
 {f"<p style='color:#7b1fa2'>{e(data['error'])}</p>" if data.get('error') else ''}

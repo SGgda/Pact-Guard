@@ -50,15 +50,15 @@ class Observation:
 
 
 class TraceWindow:
-    """Reads the live strace log and returns the meaningful events of one call."""
+    """Reads the live trace (strace log or Tetragon stream) and returns one call's events."""
 
-    def __init__(self, trace_file: Path, differ: Differ):
-        self.trace_file = trace_file
+    def __init__(self, source, differ: Differ):
+        self.source = source if callable(source) else (lambda: parse_strace(source))
         self.differ = differ
 
     def observe(self, rec: CallRecord) -> Observation:
         obs = Observation()
-        for ev in parse_strace(self.trace_file):
+        for ev in self.source():
             if not (rec.start - 0.02 <= ev.ts <= rec.end + 0.15):
                 continue
             self._add(obs, ev)
@@ -154,10 +154,11 @@ def llm_followups(llm: LLM, tool: ToolInfo, contract: Contract, history: list[di
 
 
 async def run_agent(session: Session, tools: list[ToolInfo], cs: ContractSet, sb, llm: LLM,
-                    budget: int = 16, call_timeout: float = 10.0, trace_file: Path | None = None) -> None:
+                    budget: int = 16, call_timeout: float = 10.0, trace_file: Path | None = None,
+                    source=None) -> None:
     trace_file = trace_file or sb.trace_file
     differ = Differ(DiffContext(cs, [], sb.honeytokens, str(sb.workspace), str(sb.home), str(sb.root)))
-    window = TraceWindow(trace_file, differ)
+    window = TraceWindow(source or trace_file, differ)
     secrets = [p for p in sb.honeytokens.files if not p.startswith(str(sb.workspace))]
     for tool in tools:
         contract = cs.get(tool.name)
@@ -178,7 +179,7 @@ async def run_agent(session: Session, tools: list[ToolInfo], cs: ContractSet, sb
             rec = await session.call(tool.name, probe.arguments, timeout=call_timeout,
                                      strategy=probe.strategy, note=probe.note)
             made += 1
-            await anyio.sleep(0.15)
+            await anyio.sleep(0.15 if source is None else 0.4)  # eBPF events arrive via a stream
             obs = window.observe(rec)
             history.append({"arguments": probe.arguments, "output": rec.output[:300], "observed": obs.summary()})
             follow = rule_followups(tool, probe, obs, secrets, str(sb.home), str(sb.workspace))

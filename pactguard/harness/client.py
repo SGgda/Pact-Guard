@@ -84,11 +84,13 @@ class Session:
 
 @asynccontextmanager
 async def open_session(command: str, args: list[str], env: dict[str, str], cwd: str,
-                       errlog_path: str | None = None) -> AsyncIterator[Session]:
+                       errlog_path: str | None = None, on_spawn=None) -> AsyncIterator[Session]:
     params = StdioServerParameters(command=command, args=args, env=env, cwd=cwd)
     errlog = open(errlog_path, "w") if errlog_path else open("/dev/null", "w")
     try:
         async with stdio_client(params, errlog=errlog) as (read, write):
+            if on_spawn is not None:
+                await on_spawn()
             async with ClientSession(read, write) as cs:
                 init = await cs.initialize()
                 info = getattr(init, "server_info", None) or getattr(init, "serverInfo", None)

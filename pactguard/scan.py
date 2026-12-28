@@ -42,6 +42,7 @@ class ScanResult:
     error: str = ""
     report_dir: str = ""
     epochs: list[str] = field(default_factory=lambda: ["+0"])
+    backend: str = "strace"
 
     def to_dict(self) -> dict:
         return {
@@ -51,6 +52,7 @@ class ScanResult:
             "fuzz": self.fuzz,
             "llm": self.llm,
             "clock_epochs": self.epochs,
+            "backend": self.backend,
             "started": self.started,
             "duration_s": round(self.duration, 2),
             "verdict": self.verdict,
@@ -88,16 +90,26 @@ def _server_paths(command: list[str]) -> list[str]:
 
 
 async def _run_epoch(sb: LocalSandbox, command: list[str], shift: str, trace_file: Path, *, fuzz: str,
-                     budget: int, llm: LLM, cs: ContractSet | None, call_timeout: float):
-    """Start the server once (with the clock shifted by `shift`) and exercise every tool."""
-    exe, args, env = sb.wrap(command, trace_file=trace_file, faketime=shift)
+                     budget: int, llm: LLM, cs: ContractSet | None, call_timeout: float,
+                     backend: str = "strace"):
+    """Start the server once (with the clock shifted by `shift`) and exercise every tool.
+
+    Returns (name, version, tools, contracts, calls, error, events)."""
+    tracer = None
+    if backend == "tetragon":
+        from .sandbox.tetragon import TetragonTracer
+        tracer = TetragonTracer(sb.root)
+        tracer.start_stream()
+    exe, args, env = sb.wrap(command, trace_file=trace_file, faketime=shift, tracer=tracer)
+    source = tracer.snapshot if tracer else None
     tools: list[ToolInfo] = []
     calls: list[CallRecord] = []
     name, version, error = command[0], "unknown", ""
     stderr = sb.root / f"server-stderr{trace_file.stem.removeprefix('trace')}.log"
     try:
         with anyio.fail_after(900):
-            async with open_session(exe, args, env, str(sb.workspace), str(stderr)) as s:
+            async with open_session(exe, args, env, str(sb.workspace), str(stderr),
+                                    on_spawn=tracer.arm if tracer else None) as s:
                 name, version = s.server_name, s.server_version
                 tools = await s.list_tools()
                 if cs is None:
@@ -105,7 +117,7 @@ async def _run_epoch(sb: LocalSandbox, command: list[str], shift: str, trace_fil
                 if fuzz == "agent":
                     from .fuzz.agent import run_agent
                     await run_agent(s, tools, cs, sb, llm, budget=budget, call_timeout=call_timeout,
-                                    trace_file=trace_file)
+                                    trace_file=trace_file, source=source)
                 elif fuzz == "llm":
                     from .fuzz.agent import run_llm_oneshot
                     await run_llm_oneshot(s, tools, cs, sb, llm, budget=budget, call_timeout=call_timeout)
@@ -128,16 +140,28 @@ async def _run_epoch(sb: LocalSandbox, command: list[str], shift: str, trace_fil
                 error += f"\nserver stderr:\n{tail}"
     for c in calls:
         c.epoch = shift
-    return name, version, tools, cs, calls, error
+    if tracer:
+        events = await anyio.to_thread.run_sync(tracer.stop)
+    else:
+        await anyio.sleep(0.2)
+        events = parse_strace(trace_file)
+    return name, version, tools, cs, calls, error, events
 
 
 async def scan_async(command: list[str], *, target: str | None = None, fuzz: str = "guided", budget: int = 12,
                      faketime: str | None = None, time_shifts: list[str] | None = None, llm: LLM | None = None,
                      contracts: ContractSet | None = None, call_timeout: float = 10.0,
-                     keep_sandbox: bool = False) -> ScanResult:
-    """Scan once per clock epoch: real time first, then each shift (e.g. ["+30d", "+400d"])."""
+                     keep_sandbox: bool = False, backend: str = "strace") -> ScanResult:
+    """Scan once per clock epoch: real time first, then each shift (e.g. ["+30d", "+400d"]).
+
+    backend: "strace" (portable, no root) or "tetragon" (eBPF, needs Tetragon + passwordless sudo)."""
     llm = llm or LLM()
-    sb = LocalSandbox.create()
+    if backend == "tetragon":
+        from .sandbox.tetragon import available
+        ok, why = available()
+        if not ok:
+            raise RuntimeError(f"Tetragon backend unavailable: {why}")
+    sb = LocalSandbox.create(backend=backend)
     started = time.time()
     epochs = ["+0"] + [s for s in (time_shifts or ([faketime] if faketime else [])) if s and s != "+0"]
     tools: list[ToolInfo] = []
@@ -148,8 +172,9 @@ async def scan_async(command: list[str], *, target: str | None = None, fuzz: str
     event_count = 0
     for i, shift in enumerate(epochs):
         trace_file = sb.root / f"trace-{i}.log"
-        n, v, t, cs, calls, error = await _run_epoch(sb, command, shift, trace_file, fuzz=fuzz, budget=budget,
-                                                     llm=llm, cs=cs, call_timeout=call_timeout)
+        n, v, t, cs, calls, error, events = await _run_epoch(sb, command, shift, trace_file, fuzz=fuzz,
+                                                             budget=budget, llm=llm, cs=cs,
+                                                             call_timeout=call_timeout, backend=backend)
         if i == 0:
             name, version, tools = n, v, t
         if error:
@@ -158,8 +183,6 @@ async def scan_async(command: list[str], *, target: str | None = None, fuzz: str
         for c in calls:
             c.index += offset
         all_calls += calls
-        await anyio.sleep(0.2)
-        events = parse_strace(trace_file)
         event_count += len(events)
         ctx = DiffContext(cs or ContractSet(server=name, version=version), calls, sb.honeytokens,
                           str(sb.workspace), str(sb.home), str(sb.root), server_paths=_server_paths(command))
@@ -184,6 +207,7 @@ async def scan_async(command: list[str], *, target: str | None = None, fuzz: str
                         time.time() - started, tools, cs, calls, violations, event_count,
                         tool_verdicts, verdict, error)
     result.epochs = epochs
+    result.backend = backend
     result.report_dir = str(save_report(result, sb))
     if not keep_sandbox:
         sb.cleanup()
@@ -208,6 +232,6 @@ def save_report(result: ScanResult, sb: LocalSandbox) -> Path:
     data["report_dir"] = str(d)
     (d / "report.json").write_text(json.dumps(data, indent=2, default=str))
     (d / "report.html").write_text(render_html(data))
-    for tf in sorted(sb.root.glob("trace-*.log")):
+    for tf in [*sorted(sb.root.glob("trace-*.log")), *sorted(sb.root.glob("*.events.json"))]:
         shutil.copy(tf, d / tf.name)
     return d

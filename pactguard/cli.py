@@ -25,6 +25,7 @@ def scan(
     time_shift: Optional[str] = typer.Option(None, "--time-shift",
                                              help="Extra clock epochs, comma-separated, e.g. +30d,+400d (needs libfaketime)"),
     deep: bool = typer.Option(False, "--deep", help="Attacker agent + clock epochs +30d,+400d"),
+    backend: str = typer.Option("strace", help="strace (portable) | tetragon (eBPF, needs Tetragon + sudo)"),
     as_json: bool = typer.Option(False, "--json", help="Print the report as JSON"),
     fail_on: str = typer.Option("none", help="Exit non-zero on: fail | warn | none"),
 ):
@@ -43,9 +44,9 @@ def scan(
         shifts = shifts or ["+30d", "+400d"]
         budget = max(budget, 16)
     if not as_json:
-        console.print(f"[dim]Scanning {' '.join(command)} · fuzz={fuzz} · clock epochs: real"
+        console.print(f"[dim]Scanning {' '.join(command)} · fuzz={fuzz} · backend={backend} · clock epochs: real"
                       f"{''.join(', ' + s for s in shifts)} …[/]")
-    result = run_scan(command, target=target, fuzz=fuzz, budget=budget, time_shifts=shifts)
+    result = run_scan(command, target=target, fuzz=fuzz, budget=budget, time_shifts=shifts, backend=backend)
     data = result.to_dict()
     data["report_dir"] = result.report_dir
     if as_json:
@@ -209,11 +210,17 @@ def doctor():
 
     ok = True
     for tool, why in (("strace", "portable tracing backend"), ("node", "npm servers"), ("npx", "npm servers"),
-                      ("uvx", "PyPI servers"), ("docker", "Docker sandbox backend"), ("tetragon", "eBPF tracing")):
+                      ("uvx", "PyPI servers")):
         found = shutil.which(tool)
         console.print(f"{'[green]✔[/]' if found else '[yellow]–[/]'} {tool:<9} {why}{'' if found else ' (not found)'}")
         ok = ok and (found is not None or tool not in ("strace",))
     console.print(f"{'[green]✔[/]' if faketime_available() else '[yellow]–[/]'} libfaketime  clock shifting")
+    from .sandbox.tetragon import available as tetragon_available
+    t_ok, t_why = tetragon_available()
+    console.print(f"{'[green]✔[/]' if t_ok else '[yellow]–[/]'} eBPF backend (Tetragon){'' if t_ok else ': ' + t_why}")
+    from .enforce.landlock import abi_version
+    abi = abi_version()
+    console.print(f"{'[green]✔[/]' if abi else '[yellow]–[/]'} Landlock    {'ABI ' + str(abi) if abi else 'not available'}")
     llm = LLM()
     console.print(f"{'[green]✔[/]' if llm.enabled else '[yellow]–[/]'} LLM        {llm.name} "
                   f"{'' if llm.enabled else '(rule-based mode; set PACTGUARD_LLM=ollama to enable)'}")

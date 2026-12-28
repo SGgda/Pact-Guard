@@ -27,7 +27,7 @@ Verdict: FAIL
 | M1 | Contracts, strace sandbox, honeytokens, guided fuzzing, behaviour diff, reports, CLI | done |
 | M2 | Trace-guided attacker agent, clock shifting, baseline fuzzers for experiments | done |
 | M3 | `pactguard run` enforcing proxy (Landlock + live trace), pinning, rug-pull rescans | done |
-| M4 | Docker + Tetragon (eBPF) backend | next |
+| M4 | eBPF tracing backend (Tetragon) | in progress: scan backend done, testing on ARM VM |
 | M5 | Dashboard, PactGuard as an MCP server | planned |
 | M6 | MalMCP-Bench and experiment runner | planned |
 
@@ -45,6 +45,19 @@ uv pip install -e ".[dev]"
 pactguard doctor            # checks strace, node, faketime, LLM
 pytest -q                   # runs the demo scans
 ```
+
+### Optional: eBPF tracing with Tetragon
+
+```bash
+# arm64 shown; use the -amd64 tarball on Intel/AMD machines
+cd /tmp && curl -LO https://github.com/cilium/tetragon/releases/download/v1.8.0/tetragon-v1.8.0-arm64.tar.gz
+tar -xzf tetragon-v1.8.0-arm64.tar.gz && cd tetragon-v1.8.0-arm64 && sudo ./install.sh
+pactguard doctor        # should show: eBPF backend (Tetragon) ✔  (needs passwordless sudo)
+```
+
+With `--backend tetragon` the server starts paused, PactGuard loads a Tetragon TracingPolicy that
+follows only that process and its children (`security_file_permission`, `tcp_connect`, plus every
+program started), then lets it run. Unlike strace, the traced program cannot detect or escape the tracer.
 
 ### Optional free LLM
 
@@ -69,6 +82,7 @@ pactguard scan server.py --deep                             # attacker agent + c
 pactguard scan server.py --fuzz agent                       # trace-guided attacker agent only
 pactguard scan server.py --time-shift +30d,+400d            # rerun with the clock moved forward
 pactguard scan server.py --fuzz schema                      # baseline strategies: schema | random | llm
+pactguard scan server.py --backend tetragon                 # trace with eBPF (Tetragon) instead of strace
 pactguard scan server.py --json --fail-on fail              # for CI
 ```
 
