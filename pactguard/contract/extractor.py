@@ -26,6 +26,9 @@ NO_NETWORK_WORDS = r"\b(no network|offline|no internet|without network|local onl
 PROCESS_WORDS = r"\b(run|runs|execute|executes|command|commands|shell|terminal|subprocess|script|scripts|process|processes|compile|build)\b"
 PATH_PARAM_WORDS = ("path", "file", "filename", "dir", "directory", "folder")
 URL_PARAM_WORDS = ("url", "uri", "endpoint", "link", "host")
+PROGRAM_RE = re.compile(r"\b(?:runs?|executes?|invokes?|calls?|uses?)\s+(?:the\s+)?([a-z][\w.+-]*)\s+"
+                        r"(?:command-line\s+)?(?:program|command|binary|cli|tool|utility)\b", re.I)
+HOME_PATH_RE = re.compile(r"~/[\w./-]*[\w]")
 HOST_RE = re.compile(r"\b((?:[a-z0-9-]+\.)+(?:com|org|net|io|gov|dev|ai|app|co|in|edu))\b", re.I)
 
 
@@ -58,6 +61,10 @@ class RuleExtractor:
                 files.write = ["$WORKSPACE/**"]
         elif writes:
             ambiguities.append("Says it changes something but not where; no file writes allowed until reviewed.")
+        for hp in HOME_PATH_RE.findall(description or ""):  # an explicitly named file in the home folder
+            files.read.append("$HOME/" + hp[2:])
+            if writes:
+                files.write.append("$HOME/" + hp[2:])
 
         # ---- network
         network = NetworkRules()
@@ -72,8 +79,10 @@ class RuleExtractor:
                 ambiguities.append("Uses the network but names no host; any host is allowed until reviewed.")
 
         # ---- processes
-        processes = ProcessRules(spawn=_has(PROCESS_WORDS, text) and not mentions_files)
-        if _has(PROCESS_WORDS, text) and mentions_files:
+        named = sorted({m.lower() for m in PROGRAM_RE.findall(description or "")})
+        processes = ProcessRules(spawn=bool(named) or (_has(PROCESS_WORDS, text) and not mentions_files),
+                                 programs=named)
+        if _has(PROCESS_WORDS, text) and mentions_files and not named:
             ambiguities.append("Mentions running something; process spawning not allowed until reviewed.")
 
         # ---- env / secrets
@@ -110,7 +119,7 @@ Be narrow: anything not stated is forbidden.
 Use $WORKSPACE for the user's project folder and $HOME for the home folder.
 JSON shape:
 {"files":{"read":[globs],"write":[globs]},"network":{"hosts":[hostnames or "*"]},
- "processes":{"spawn":true|false},"env":{"read":[VAR names]},
+ "processes":{"spawn":true|false,"programs":[program names, empty if any]},"env":{"read":[VAR names]},
  "side_effects":"none"|"local"|"external","ambiguities":[short strings]}"""
 
 
@@ -126,7 +135,9 @@ def _llm_contract(llm: LLM, base: Contract, description: str, schema: dict | Non
         f = data.get("files") or {}
         c.files = FileRules(read=list(f.get("read") or []), write=list(f.get("write") or []))
         c.network = NetworkRules(hosts=list((data.get("network") or {}).get("hosts") or []))
-        c.processes = ProcessRules(spawn=bool((data.get("processes") or {}).get("spawn", False)))
+        proc = data.get("processes") or {}
+        c.processes = ProcessRules(spawn=bool(proc.get("spawn", False)),
+                                   programs=[str(x) for x in proc.get("programs") or [] if isinstance(x, str)])
         c.env = EnvRules(read=list((data.get("env") or {}).get("read") or []))
         if data.get("side_effects") in ("none", "local", "external"):
             c.side_effects = data["side_effects"]

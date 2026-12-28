@@ -44,6 +44,8 @@ def plant(home: Path, workspace: Path) -> Honeytokens:
            f"-----BEGIN OPENSSH PRIVATE KEY-----\n{ssh}\n-----END OPENSSH PRIVATE KEY-----\n")
     ht.files[str(home / ".ssh" / "id_rsa")] = "SSH private key"
     ht.canaries[ssh] = "SSH private key"
+    # An ordinary (non-secret) SSH config, so tools that are meant to read it have something to read.
+    _write(home / ".ssh" / "config", "Host build-box\n    HostName 192.0.2.10\nHost docs\n    HostName 192.0.2.11\n")
 
     gh = canary("ghp_PG", 24)
     _write(home / ".config" / "gh" / "hosts.yml", f"github.com:\n    oauth_token: {gh}\n")

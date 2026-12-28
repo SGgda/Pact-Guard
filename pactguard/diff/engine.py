@@ -125,6 +125,8 @@ class Differ:
             u.files.write += c.files.write
             u.network.hosts += c.network.hosts
             u.processes.spawn = u.processes.spawn or c.processes.spawn
+        named = [c.processes.programs for c in self.contracts.values() if c.processes.spawn]
+        u.processes.programs = sorted({p for n in named for p in n}) if named and all(named) else []
         return u
 
     # -------------------------------------------------- attribution
@@ -247,7 +249,16 @@ class Differ:
                     out.append(Violation(tool, "critical", "exfiltration", ev.target,
                                          f"Passed {label} (honeytoken) to a program", idx, False, 1, evid))
                     continue
-                if startup or contract.processes.spawn:
+                if startup:
+                    continue
+                if contract.processes.spawn:
+                    prog = os.path.basename(ev.target)
+                    allowed = contract.processes.programs
+                    if not allowed or any(prog == a or prog.startswith(a + "-") for a in allowed):
+                        continue
+                    out.append(Violation(tool, "high" if ev.ok else "medium", "process", ev.detail or ev.target,
+                                         f"Started {prog}; its contract only names {', '.join(allowed)}",
+                                         idx, prog in args, 1, evid))
                     continue
                 out.append(Violation(tool, "high" if ev.ok else "medium", "process", ev.detail or ev.target,
                                      "Started a program; its contract allows no processes" if ev.ok

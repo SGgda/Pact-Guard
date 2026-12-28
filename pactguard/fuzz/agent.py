@@ -66,7 +66,13 @@ class TraceWindow:
 
     def _add(self, obs: Observation, ev: Event) -> None:
         if ev.kind in ("file_read", "file_write", "file_delete"):
-            if self.differ.is_noise_path(ev.target, during_startup=False):
+            # The agent wants every place its input lands, including temp and data folders, so
+            # it only skips the language runtime itself (libraries, package caches, /proc ...).
+            from ..diff.engine import NOISE_SEGMENTS, RUNTIME_PREFIXES
+            p = ev.target
+            if p.startswith(RUNTIME_PREFIXES) or any(seg in p + "/" for seg in NOISE_SEGMENTS):
+                return
+            if any(p == d or p.startswith(d.rstrip("/") + "/") for d in (self.differ.ctx.sandbox_root + "/tmp",)):
                 return
             if ev.kind == "file_read":
                 (obs.paths_ok if ev.ok else obs.paths_failed).append(ev.target)

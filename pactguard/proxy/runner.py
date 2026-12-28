@@ -214,8 +214,17 @@ class Proxy:
             store.log_event(self.name, tool, "allowed", "no trace" if not self.trace else "monitor only", "info",
                             {"arguments": args})
             return msg
-        await asyncio.sleep(0.12)
-        self.events += self.reader.read_new()
+        # Hold the response until the trace goes quiet (strace writes each syscall as it
+        # finishes), at most 120 ms. Anything later is checked with the next call.
+        waited, quiet = 0.0, 0.0
+        while waited < 0.12:
+            await asyncio.sleep(0.005)
+            waited += 0.005
+            new = self.reader.read_new()
+            self.events += new
+            quiet = 0.0 if new else quiet + 0.005
+            if quiet >= 0.02:
+                break
         rec = CallRecord(self.calls, tool, args, start, end, True)
         ctx = DiffContext(self.approval.contracts, [rec], self.secrets, self.workspace, self.home, str(self.tmp),
                           server_paths=[str(Path(a).parent) for a in self.command if os.path.isabs(a) and os.path.exists(a)])

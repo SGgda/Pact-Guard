@@ -1,0 +1,11 @@
+# Real-world MCP servers for experiment E5 (one per line; see pactguard/bench/realworld.py)
+# Official reference servers (npm)
+npm:@modelcontextprotocol/server-filesystem -- {WORKSPACE}
+npm:@modelcontextprotocol/server-memory
+npm:@modelcontextprotocol/server-everything
+npm:@modelcontextprotocol/server-sequential-thinking
+# Official reference servers (PyPI)
+pypi:mcp-server-time
+pypi:mcp-server-fetch
+pypi:mcp-server-git -- --repository {WORKSPACE}
+# Add popular community servers below, e.g. from the MCP registry, one per line.

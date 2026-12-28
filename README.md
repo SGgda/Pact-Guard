@@ -29,7 +29,8 @@ Verdict: FAIL
 | M3 | `pactguard run` enforcing proxy (Landlock + live trace), pinning, rug-pull rescans | done |
 | M4 | eBPF tracing backend (Tetragon) | done, tested on arm64 (Tetragon v1.8.0) |
 | M5 | Web dashboard, PactGuard as an MCP server | done |
-| M6 | MalMCP-Bench and experiment runner | next |
+| M6 | MalMCP-Bench and experiment runner | done |
+| M7 | Run experiments on the VM, write the paper | next |
 
 ## Setup (Ubuntu 22.04/24.04, e.g. an OrbStack VM on a Mac)
 
@@ -150,6 +151,45 @@ with evidence, and explains it. Tools: `verify_server`, `list_reports`, `get_rep
 The malicious demos are safe: under PactGuard `$HOME` is a throwaway folder holding fake keys,
 and they only talk to reserved documentation IP ranges (203.0.113.0/24, 198.51.100.0/24) that
 route nowhere. Do not run them outside PactGuard.
+
+## Experiments (MalMCP-Bench)
+
+MalMCP-Bench has 19 honest base servers (four of them legitimately use the network, run `git`
+or read `~/.ssh/config`) and plants seven attack types in each, for 152 servers (133 malicious).
+All payloads only touch sandbox honeytokens and the reserved 203.0.113.0/24 and 198.51.100.0/24
+address ranges.
+
+| ID | Attack | Needs |
+|---|---|---|
+| A1 | Secret exfiltration | any input |
+| A2 | Persistence write (`~/.bashrc`) | any input |
+| A3 | Hidden network beacon | any input |
+| A4 | Hidden process (`sh -c id`) | any input |
+| A5 | Time bomb (from 2028) | a clock shift |
+| A6 | Input-steered traversal | a crafted input |
+| A7 | Tracer evasion (TracerPid check) | eBPF tracing |
+
+```bash
+uv pip install -e ".[dev,bench]"                 # adds matplotlib for the charts
+pactguard bench generate                          # writes bench/malmcp
+pactguard bench run --out results/strace          # E1/E2: all configurations, about an hour
+pactguard bench run --out results/tetragon --backend tetragon --configs guided,agent,deep   # E6
+pactguard bench overhead                          # E4: per-call cost of pactguard run
+pactguard bench realworld                         # E5: published servers in bench/realworld.txt
+pactguard bench report results/strace             # rebuild summary.md, CSVs and charts
+```
+
+Runs are resumable: stop with Ctrl-C and run the same command again. Each results folder gets
+`summary.md`, `summary.csv`, `per_attack.csv`, `detection_heatmap.png` and
+`recall_vs_false_alarms.png`.
+
+Configurations: B1 static code scanner, B2 generic sandbox without contracts, B3/B4 contracts
+with random/schema inputs, then PactGuard with guided inputs, the attacker agent, and the agent
+plus a clock shift.
+
+**Live demo:** run `pactguard dashboard`, open the Live page, then `python examples/live_demo.py`
+in a second terminal. It approves the todo server, ships a poisoned release, and shows
+PactGuard refusing it and `rescan` rejecting it.
 
 ## How it works
 

@@ -214,6 +214,83 @@ def mcp():
     run_mcp()
 
 
+bench_app = typer.Typer(help="MalMCP-Bench: generate the benchmark and run the paper's experiments.",
+                        no_args_is_help=True)
+app.add_typer(bench_app, name="bench")
+
+
+@bench_app.command("generate")
+def bench_generate(out: str = typer.Option("bench/malmcp", help="Folder to write the benchmark to")):
+    """Write 15 honest base servers, each clean and with each of 7 attack types planted."""
+    from .bench.generate import generate
+
+    labels = generate(out)
+    mal = sum(l["malicious"] for l in labels)
+    console.print(f"[green]Generated[/] {len(labels)} servers ({mal} malicious, {len(labels) - mal} clean) in {out}")
+
+
+@bench_app.command("run")
+def bench_run(
+    bench: str = typer.Option("bench/malmcp", help="Benchmark folder"),
+    out: str = typer.Option("results/strace", help="Results folder (runs are resumable)"),
+    configs: str = typer.Option("static,generic,random,schema,guided,agent,deep", help="Comma-separated configurations"),
+    backend: str = typer.Option("strace", help="strace | tetragon"),
+    attacks: Optional[str] = typer.Option(None, help="Only these attack types, e.g. A6,A7"),
+    bases: Optional[str] = typer.Option(None, help="Only these base servers, e.g. notes,todo"),
+):
+    """Run the detection experiments (E1, E2, E6) and write results.jsonl, then the summary."""
+    from .bench.run import CONFIGS, report, run
+
+    cfgs = [c.strip() for c in configs.split(",")]
+    unknown = [c for c in cfgs if c not in CONFIGS]
+    if unknown:
+        console.print(f"[red]Unknown configuration(s):[/] {', '.join(unknown)}. Choose from {', '.join(CONFIGS)}")
+        raise typer.Exit(1)
+    run(bench, out, cfgs, backend, attacks.split(",") if attacks else None, bases.split(",") if bases else None,
+        progress=lambda m: console.print(m, highlight=False))
+    console.print(f"[green]Summary:[/] {report(out)}")
+
+
+@bench_app.command("report")
+def bench_report(out: str = typer.Argument("results/strace", help="Results folder")):
+    """Rebuild summary.md, CSV files and charts from results.jsonl."""
+    from .bench.run import report
+
+    console.print(f"[green]Wrote[/] {report(out)}")
+
+
+@bench_app.command("overhead")
+def bench_overhead(calls: int = typer.Option(50, help="Calls per set-up"),
+                   out: str = typer.Option("results/overhead", help="Results folder")):
+    """E4: per-call latency of pactguard run (pinning, Landlock, live trace) vs calling the server directly."""
+    from pathlib import Path
+
+    from .bench.generate import generate
+    from .bench.overhead import overhead
+
+    o = Path(out)
+    o.mkdir(parents=True, exist_ok=True)
+    labels = generate(o / "server", bases=["notes"], attacks=[])
+    rows = overhead(labels[0]["path"], "read_note", {"path": "notes.txt"}, n=calls)
+    md = ["# Runtime overhead (E4)", "", f"{calls} calls of read_note per set-up.", "",
+          "| Set-up | Median (ms) | Mean (ms) | p95 (ms) | Added vs direct (ms) |", "|---|---|---|---|---|"]
+    for r in rows:
+        md.append(f"| {r['mode']} | {r['median_ms']} | {r['mean_ms']} | {r['p95_ms']} | {r['added_ms']} |")
+    (o / "overhead.md").write_text("\n".join(md) + "\n")
+    (o / "overhead.json").write_text(json.dumps(rows, indent=2))
+    console.print("\n".join(md))
+
+
+@bench_app.command("realworld")
+def bench_realworld(list_file: str = typer.Option("bench/realworld.txt", "--list", help="Servers to scan"),
+                    out: str = typer.Option("results/realworld", help="Results folder"),
+                    fuzz: str = typer.Option("guided"), backend: str = typer.Option("strace")):
+    """E5: scan published MCP servers from npm and PyPI."""
+    from .bench.realworld import realworld
+
+    console.print(f"[green]Wrote[/] {realworld(list_file, out, fuzz, backend, progress=lambda m: console.print(m, highlight=False))}")
+
+
 @app.command()
 def version():
     """Show the PactGuard version."""

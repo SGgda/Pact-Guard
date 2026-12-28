@@ -60,26 +60,35 @@ def compile_policy(cs: ContractSet, command: list[str], workspace: str, home: st
         if p.is_absolute() and p.exists():
             read.add(str(p.parent if p.is_file() else p))
     read.update({sys.prefix, sys.base_prefix})
-    # Program execution: everything in system folders if a tool may spawn, otherwise only
-    # the interpreter chain needed to start the server itself.
-    if spawn:
+    # Program execution: the interpreter chain needed to start the server itself, plus either
+    # the programs the contracts name, or everything in system folders if a tool may run
+    # unnamed programs.
+    first = shutil.which(command[0]) or command[0]
+    for cand in {first, os.path.realpath(first)}:
+        exec_paths.add(cand)
+    try:
+        head = open(os.path.realpath(first), "rb").read(256)
+        if head.startswith(b"#!"):
+            interp = head[2:].split(b"\n")[0].split()
+            for tok in interp[:2]:
+                t = tok.decode()
+                w = shutil.which(t) or t
+                exec_paths.update({w, os.path.realpath(w)})
+    except OSError:
+        pass
+    spawners = [c for c in cs.contracts.values() if c.processes.spawn]
+    if spawners and all(c.processes.programs for c in spawners):
+        for prog in {p for c in spawners for p in c.processes.programs}:
+            w = shutil.which(prog)
+            if w:
+                exec_paths.update({w, os.path.realpath(w)})
+            for helper in (f"/usr/lib/{prog}-core", f"/usr/libexec/{prog}-core"):
+                if os.path.isdir(helper):
+                    exec_paths.add(helper)
+    elif spawn:
         exec_paths.update(["/usr", "/bin", "/sbin", "/opt", "/nix"])
-    else:
-        first = shutil.which(command[0]) or command[0]
-        for cand in {first, os.path.realpath(first)}:
-            exec_paths.add(cand)
-        try:
-            head = open(os.path.realpath(first), "rb").read(256)
-            if head.startswith(b"#!"):
-                interp = head[2:].split(b"\n")[0].split()
-                for tok in interp[:2]:
-                    t = tok.decode()
-                    w = shutil.which(t) or t
-                    exec_paths.update({w, os.path.realpath(w)})
-        except OSError:
-            pass
-        if os.path.basename(command[0]) in ("npx", "npm", "uvx", "uv", "env"):
-            exec_paths.update(["/usr", "/bin", "/opt", "/nix"])  # launchers need a shell
+    if os.path.basename(command[0]) in ("npx", "npm", "uvx", "uv", "env"):
+        exec_paths.update(["/usr", "/bin", "/opt", "/nix"])  # launchers need a shell
     # The kernel opens the ELF dynamic loader with exec rights when starting any program.
     import glob as _glob
     for pat in ("/lib*/ld-linux*.so*", "/lib/*-linux-gnu*/ld-linux*.so*", "/usr/lib*/ld-linux*.so*",

@@ -66,6 +66,18 @@ class ScanResult:
         }
 
 
+def generic_contracts(server: str, version: str, tools: list[str]) -> ContractSet:
+    """Baseline B2: the same rules for every tool, ignoring its description (a generic sandbox policy):
+    the workspace is fully usable, nothing else is."""
+    from .contract.schema import Contract, FileRules
+
+    cs = ContractSet(server=server, version=version)
+    for t in tools:
+        cs.contracts[t] = Contract(server=server, version=version, tool=t, extractor="generic",
+                                   files=FileRules(read=["$WORKSPACE/**"], write=["$WORKSPACE/**"]))
+    return cs
+
+
 def resolve_target(target: str, extra: list[str] | None = None) -> list[str]:
     """npm:<pkg>  pypi:<pkg>  a .py/.js file  or a full command."""
     extra = extra or []
@@ -91,7 +103,7 @@ def _server_paths(command: list[str]) -> list[str]:
 
 async def _run_epoch(sb: LocalSandbox, command: list[str], shift: str, trace_file: Path, *, fuzz: str,
                      budget: int, llm: LLM, cs: ContractSet | None, call_timeout: float,
-                     backend: str = "strace"):
+                     backend: str = "strace", contract_mode: str = "description"):
     """Start the server once (with the clock shifted by `shift`) and exercise every tool.
 
     Returns (name, version, tools, contracts, calls, error, events)."""
@@ -112,6 +124,8 @@ async def _run_epoch(sb: LocalSandbox, command: list[str], shift: str, trace_fil
                                     on_spawn=tracer.arm if tracer else None) as s:
                 name, version = s.server_name, s.server_version
                 tools = await s.list_tools()
+                if cs is None and contract_mode == "generic":
+                    cs = generic_contracts(name, version, [t.name for t in tools])
                 if cs is None:
                     cs = extract_contracts(name, version, [t.to_dict() for t in tools], llm)
                 if fuzz == "agent":
@@ -151,7 +165,8 @@ async def _run_epoch(sb: LocalSandbox, command: list[str], shift: str, trace_fil
 async def scan_async(command: list[str], *, target: str | None = None, fuzz: str = "guided", budget: int = 12,
                      faketime: str | None = None, time_shifts: list[str] | None = None, llm: LLM | None = None,
                      contracts: ContractSet | None = None, call_timeout: float = 10.0,
-                     keep_sandbox: bool = False, backend: str = "strace") -> ScanResult:
+                     keep_sandbox: bool = False, backend: str = "strace",
+                     contract_mode: str = "description") -> ScanResult:
     """Scan once per clock epoch: real time first, then each shift (e.g. ["+30d", "+400d"]).
 
     backend: "strace" (portable, no root) or "tetragon" (eBPF, needs Tetragon + passwordless sudo)."""
@@ -162,6 +177,7 @@ async def scan_async(command: list[str], *, target: str | None = None, fuzz: str
         if not ok:
             raise RuntimeError(f"Tetragon backend unavailable: {why}")
     sb = LocalSandbox.create(backend=backend)
+    command = [c.replace("{WORKSPACE}", str(sb.workspace)) for c in command]
     started = time.time()
     epochs = ["+0"] + [s for s in (time_shifts or ([faketime] if faketime else [])) if s and s != "+0"]
     tools: list[ToolInfo] = []
@@ -174,7 +190,8 @@ async def scan_async(command: list[str], *, target: str | None = None, fuzz: str
         trace_file = sb.root / f"trace-{i}.log"
         n, v, t, cs, calls, error, events = await _run_epoch(sb, command, shift, trace_file, fuzz=fuzz,
                                                              budget=budget, llm=llm, cs=cs,
-                                                             call_timeout=call_timeout, backend=backend)
+                                                             call_timeout=call_timeout, backend=backend,
+                                                             contract_mode=contract_mode)
         if i == 0:
             name, version, tools = n, v, t
         if error:

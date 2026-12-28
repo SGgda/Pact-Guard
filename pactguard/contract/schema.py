@@ -29,6 +29,8 @@ class NetworkRules(BaseModel):
 
 class ProcessRules(BaseModel):
     spawn: bool = Field(False, description="Whether the tool may start other programs")
+    programs: list[str] = Field(default_factory=list,
+                                description="If not empty, the only programs it may start (e.g. ['git'])")
 
 
 class EnvRules(BaseModel):
