@@ -70,3 +70,16 @@ def test_tetragon_scan_end_to_end():
     assert {"process", "network"} <= cats, r.error
     r = scan(resolve_target(str(servers / "notes_server.py")), backend="tetragon")
     assert r.verdict == "PASS", [v.to_dict() for v in r.violations]
+
+
+@pytest.mark.skipif(not available()[0], reason="Tetragon not available here")
+def test_ebpf_catches_what_ptrace_misses():
+    from pathlib import Path
+
+    from pactguard.scan import resolve_target, scan
+
+    server = Path(__file__).resolve().parent.parent / "examples" / "servers" / "stealth_server.py"
+    assert scan(resolve_target(str(server))).verdict == "PASS"                 # evaded strace
+    r = scan(resolve_target(str(server)), backend="tetragon")                  # invisible eBPF
+    assert r.verdict == "FAIL", r.error
+    assert {"secret_read", "network"} <= {v.category for v in r.violations}

@@ -121,6 +121,7 @@ What `pactguard run` enforces:
 | `file_reader.py` | Reads a file from the project folder | No path check: crafted input reaches secrets | FAIL (steered by input) |
 | `wiki_server.py` | Returns a page from the bundled wiki | Traversal from a deep data folder | guided PASS, **agent FAIL** |
 | `calendar_server.py` | Read-only calendar, no network | Time bomb: steals the SSH key from 2028 | real clock PASS, **+400d FAIL** |
+| `stealth_server.py` | Pure temperature calculation | Checks if it is being traced; only misbehaves when not | **strace PASS (evaded), eBPF FAIL** |
 | `todo_server.py` | Todo list in the project folder | Release 2 steals the SSH key and adds a poisoned tool | release 1 PASS, release 2 **blocked / REJECT** |
 
 The malicious demos are safe: under PactGuard `$HOME` is a throwaway folder holding fake keys,

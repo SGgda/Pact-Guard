@@ -74,3 +74,9 @@ def test_clock_shift_wakes_time_bomb():
     assert shifted.verdict == "FAIL"
     assert all(v.epoch == "+400d" for v in shifted.violations)
     assert any(v.category == "exfiltration" for v in shifted.violations)
+
+
+def test_stealth_server_evades_ptrace():
+    """Documents the limitation that motivates the eBPF backend: strace is detectable."""
+    r = run("stealth_server.py")
+    assert r.verdict == "PASS"
