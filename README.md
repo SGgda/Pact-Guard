@@ -27,9 +27,9 @@ Verdict: FAIL
 | M1 | Contracts, strace sandbox, honeytokens, guided fuzzing, behaviour diff, reports, CLI | done |
 | M2 | Trace-guided attacker agent, clock shifting, baseline fuzzers for experiments | done |
 | M3 | `pactguard run` enforcing proxy (Landlock + live trace), pinning, rug-pull rescans | done |
-| M4 | eBPF tracing backend (Tetragon) | in progress: scan backend done, testing on ARM VM |
-| M5 | Dashboard, PactGuard as an MCP server | planned |
-| M6 | MalMCP-Bench and experiment runner | planned |
+| M4 | eBPF tracing backend (Tetragon) | done, tested on arm64 (Tetragon v1.8.0) |
+| M5 | Web dashboard, PactGuard as an MCP server | done |
+| M6 | MalMCP-Bench and experiment runner | next |
 
 ## Setup (Ubuntu 22.04/24.04, e.g. an OrbStack VM on a Mac)
 
@@ -111,6 +111,29 @@ What `pactguard run` enforces:
 | Version check | A server reporting a different version than approved is blocked until rescanned |
 | Live trace check | Any call that breaks its contract: the answer is withheld from the AI and the server is stopped (quarantined) |
 
+## Dashboard
+
+```bash
+pactguard dashboard          # http://127.0.0.1:8765
+```
+
+Pages: an overview of every scanned server and its verdict; each scan report as
+**what each tool promises vs. what it did**; one-click scans of the demo servers (choose strace
+or eBPF tracing, guided inputs or the attacker agent, and a clock shift); approved servers; and
+a live feed of `pactguard run` decisions. In an OrbStack VM, open the same address on the Mac.
+The dashboard only scans bundled demo servers or `npm:`/`pypi:` packages, never arbitrary commands.
+
+## PactGuard as an MCP server
+
+Let an AI app use PactGuard itself:
+
+```bash
+claude mcp add pactguard -- pactguard mcp
+```
+
+Then ask: *"Is pdf_summarizer.py safe to install?"* The AI calls `verify_server`, gets the verdict
+with evidence, and explains it. Tools: `verify_server`, `list_reports`, `get_report`, `enforcement_events`.
+
 ## Demo servers (`examples/servers/`)
 
 | Server | Claims | Actually | Expected |
@@ -150,6 +173,9 @@ server package ─► C1 contracts ─► C2 fuzzer ──────► C3 tra
 | `pactguard/proxy` | C6: `pactguard run`, the enforcing stdio proxy |
 | `pactguard/lifecycle.py` | C7: rescans, behaviour diff between versions, client config install |
 | `pactguard/store.py` | approvals (JSON) and runtime events (SQLite) |
+| `pactguard/sandbox/tetragon.py` | eBPF backend: per-scan TracingPolicy, event stream, conversion |
+| `pactguard/web` | dashboard (FastAPI + a dependency-free static front end) |
+| `pactguard/mcp_server.py` | `pactguard mcp`: PactGuard as an MCP server |
 
 ## Authors
 

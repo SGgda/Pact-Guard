@@ -195,6 +195,26 @@ def install(
 
 
 @app.command()
+def dashboard(
+    host: str = typer.Option("127.0.0.1", help="Address to listen on (keep 127.0.0.1 unless you know why)"),
+    port: int = typer.Option(8765, help="Port"),
+):
+    """Open the web dashboard: scan reports, approvals, live enforcement events."""
+    from .web.app import serve
+
+    console.print(f"PactGuard dashboard on [bold]http://{host}:{port}[/]  (Ctrl+C to stop)")
+    serve(host, port)
+
+
+@app.command()
+def mcp():
+    """Run PactGuard itself as an MCP server, so an AI app can ask it to verify other servers."""
+    from .mcp_server import main as run_mcp
+
+    run_mcp()
+
+
+@app.command()
 def version():
     """Show the PactGuard version."""
     console.print(f"pactguard {__version__}")

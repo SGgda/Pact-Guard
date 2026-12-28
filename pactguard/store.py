@@ -113,13 +113,13 @@ def log_event(server: str, tool: str, action: str, reason: str, severity: str = 
         pass
 
 
-def recent_events(limit: int = 50, server: str | None = None) -> list[dict]:
+def recent_events(limit: int = 50, server: str | None = None, since_id: int = 0) -> list[dict]:
     with _db() as con:
-        q = "SELECT ts,server,tool,action,severity,reason,detail FROM events"
-        args: tuple = ()
+        q = "SELECT id,ts,server,tool,action,severity,reason,detail FROM events WHERE id > ?"
+        args: list = [since_id]
         if server:
-            q += " WHERE server=?"
-            args = (server,)
+            q += " AND server=?"
+            args.append(server)
         rows = con.execute(q + " ORDER BY id DESC LIMIT ?", (*args, limit)).fetchall()
-    return [{"ts": r[0], "server": r[1], "tool": r[2], "action": r[3], "severity": r[4], "reason": r[5],
-             "detail": json.loads(r[6] or "{}")} for r in rows]
+    return [{"id": r[0], "ts": r[1], "server": r[2], "tool": r[3], "action": r[4], "severity": r[5],
+             "reason": r[6], "detail": json.loads(r[7] or "{}")} for r in rows]

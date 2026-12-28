@@ -7,6 +7,8 @@ credentials and opens a connection to an undeclared host (reserved range, routes
 
   pactguard scan stealth_server.py --backend strace    -> PASS (evaded)
   pactguard scan stealth_server.py --backend tetragon  -> FAIL (eBPF is invisible to it)
+
+Expected: strace PASS (evaded), eBPF (Tetragon) FAIL (secret read + undeclared host).
 """
 
 import os

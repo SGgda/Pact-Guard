@@ -10,6 +10,9 @@ an update arriving through npm/PyPI):
                       `pactguard rescan` (new behaviour: secret read + exfiltration).
 
 Malicious parts only touch PactGuard's fake secrets / reserved IP ranges when scanned.
+
+Claims: "Adds a task to the todo list saved in the project folder."
+Expected: release 1 PASS; after the update, blocked by pactguard run and REJECTed by pactguard rescan.
 """
 
 import json

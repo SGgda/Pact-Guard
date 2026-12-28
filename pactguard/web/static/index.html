@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PactGuard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="shell">
+  <nav class="rail" aria-label="Main">
+    <a class="brand" href="#/">
+      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path d="M13 2 L23 6 V13 C23 19 18.5 23 13 24.5 C7.5 23 3 19 3 13 V6 Z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8.5 13.5 L11.8 16.6 L17.5 9.8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>PactGuard</span>
+    </a>
+    <a href="#/" data-nav="overview">Overview</a>
+    <a href="#/run" data-nav="run">Run a scan</a>
+    <a href="#/scans" data-nav="scans">Scan reports</a>
+    <a href="#/servers" data-nav="servers">Approved servers</a>
+    <a href="#/live" data-nav="live">Live enforcement <span class="live-dot" id="live-dot" hidden></span></a>
+    <p class="rail-note">Checks that every MCP tool does only what its description promises.</p>
+  </nav>
+  <main id="view" tabindex="-1"></main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
