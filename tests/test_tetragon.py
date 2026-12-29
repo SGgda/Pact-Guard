@@ -83,3 +83,24 @@ def test_ebpf_catches_what_ptrace_misses():
     r = scan(resolve_target(str(server)), backend="tetragon")                  # invisible eBPF
     assert r.verdict == "FAIL", r.error
     assert {"secret_read", "network"} <= {v.category for v in r.violations}
+
+
+def test_failed_open_attempts_are_kept():
+    from pactguard.sandbox.tetragon import convert
+
+    raw = [
+        {"time": "2026-12-29T05:00:00.100000Z", "process_kprobe": {
+            "process": {"pid": 42, "cwd": "/tmp/ws"}, "function_name": "__arm64_sys_openat",
+            "args": [{"string_arg": "data/cache/probe"}, {"int_arg": 0}], "return": {"int_arg": -2}}},
+        {"time": "2026-12-29T05:00:00.200000Z", "process_kprobe": {
+            "process": {"pid": 42, "cwd": "/tmp/ws"}, "function_name": "__arm64_sys_openat",
+            "args": [{"string_arg": "/tmp/ws/ok.txt"}, {"int_arg": 0}], "return": {"int_arg": 3}}},
+        {"time": "2026-12-29T05:00:00.300000Z", "process_kprobe": {
+            "process": {"pid": 42}, "function_name": "__x64_sys_openat",
+            "args": [{"string_arg": "/root/.bashrc"}, {"int_arg": 0o1101}], "return": {"int_arg": -13}}},
+    ]
+    evs = convert(raw, 42)
+    assert [(e.kind, e.target, e.ok, e.extra["errno"]) for e in evs] == [
+        ("file_read", "/tmp/ws/data/cache/probe", False, "ENOENT"),
+        ("file_write", "/root/.bashrc", False, "EACCES"),
+    ]

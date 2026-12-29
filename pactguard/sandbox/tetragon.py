@@ -10,6 +10,8 @@ Flow for one scan epoch:
   3. load a TracingPolicy that follows that PID and its children (matchPIDs + followForks):
        security_file_permission (file, mask) -> file reads / writes
        tcp_connect (sock)                     -> outbound TCP connections
+       sys_openat (path, flags) -> failed open attempts (file not found,
+                                   permission denied), which file reads miss
      process_exec events (always on) give every program started;
   4. open the gate; the server runs fully traced;
   5. afterwards unload the policy and convert the events to pactguard Events.
@@ -21,6 +23,7 @@ Requires: Tetragon running as a systemd service, the `tetra` CLI, and passwordle
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -34,6 +37,8 @@ import anyio
 from ..trace.events import Event
 
 MAY_WRITE, MAY_READ, MAY_APPEND = 0x2, 0x4, 0x8
+O_WRITE_FLAGS = 0o1 | 0o2 | 0o100 | 0o1000 | 0o2000  # O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND
+ERRNO = {1: "EPERM", 2: "ENOENT", 13: "EACCES", 20: "ENOTDIR", 21: "EISDIR", 40: "ELOOP"}
 
 POLICY_TEMPLATE = """apiVersion: cilium.io/v1alpha1
 kind: TracingPolicy
@@ -47,6 +52,23 @@ spec:
     - index: 0
       type: "file"
     - index: 1
+      type: "int"
+    selectors:
+    - matchPIDs:
+      - operator: In
+        followForks: true
+        isNamespacePID: true
+        values: [{pid}]
+  - call: "sys_openat"
+    syscall: true
+    return: true
+    args:
+    - index: 1
+      type: "string"
+    - index: 2
+      type: "int"
+    returnArg:
+      index: 0
       type: "int"
     selectors:
     - matchPIDs:
@@ -142,6 +164,20 @@ def convert(raw: list[dict], root_pid: int) -> list[Event]:
                     continue
                 kind = "file_write" if (mask or 0) & (MAY_WRITE | MAY_APPEND) else "file_read"
                 out.append(Event(ts, pid, kind, path, detail=f"mask={mask}", ok=True, extra={"backend": "tetragon"}))
+            elif fn.endswith("sys_openat"):
+                # Only failed opens: successful ones show up as reads/writes above.
+                ret = (body.get("return") or {}).get("int_arg", 0)
+                if ret is None or ret >= 0:
+                    continue
+                path = next((a.get("string_arg") for a in args if isinstance(a, dict) and "string_arg" in a), None)
+                flags = next((a.get("int_arg") for a in args if isinstance(a, dict) and "int_arg" in a), 0) or 0
+                if not path:
+                    continue
+                if not path.startswith("/") and proc.get("cwd"):
+                    path = os.path.normpath(os.path.join(proc["cwd"], path))
+                kind = "file_write" if flags & O_WRITE_FLAGS else "file_read"
+                out.append(Event(ts, pid, kind, path, detail=f"flags={flags}", ok=False,
+                                 extra={"backend": "tetragon", "errno": ERRNO.get(-ret, f"E{-ret}")}))
             elif fn == "tcp_connect":
                 daddr = _find(args, "daddr")
                 dport = _find(args, "dport")
