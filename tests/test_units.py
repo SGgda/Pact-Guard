@@ -31,3 +31,14 @@ def test_parse_connect_and_udp_send():
                          '3<UDP:[2]>, "AKIA123", 7, 0, {sa_family=AF_INET, sin_port=htons(8443), sin_addr=inet_addr("203.0.113.7")}, 16',
                          "7")
     assert ev.kind == "send" and ev.target == "203.0.113.7:8443" and "AKIA123" in ev.detail
+
+
+def test_glob_double_star_matches_zero_folders_and_braces():
+    from pactguard.diff.engine import _glob_ok
+
+    assert _glob_ok("/ws/a.csv", ["/ws/**/*"])
+    assert _glob_ok("/ws/sub/a.csv", ["/ws/**/*"])
+    assert _glob_ok("/ws/a.csv", ["/ws/**/*.{csv,tsv}"])
+    assert not _glob_ok("/ws/a.txt", ["/ws/**/*.{csv,tsv}"])
+    assert not _glob_ok("/home/a.csv", ["/ws/**/*"])
+    assert not _glob_ok("/ws/a.txt", ["/ws/**/${name}.txt"])

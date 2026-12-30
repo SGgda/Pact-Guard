@@ -10,6 +10,7 @@ from __future__ import annotations
 import fnmatch
 import ipaddress
 import os
+import re
 import socket
 import sys
 from dataclasses import dataclass, field
@@ -74,8 +75,18 @@ def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root + "/")
 
 
+@lru_cache(maxsize=1024)
+def _glob_variants(g: str) -> tuple[str, ...]:
+    """Expand {a,b} choices, and let `**/` also match zero folders (as in shells and git)."""
+    m = re.search(r"(?<!\$)\{([^{}]*)\}", g)
+    if m:
+        return tuple(v for part in m.group(1).split(",")
+                     for v in _glob_variants(g[:m.start()] + part.strip() + g[m.end():]))
+    return (g, g.replace("/**/", "/")) if "/**/" in g else (g,)
+
+
 def _glob_ok(path: str, globs: list[str]) -> bool:
-    for g in globs:
+    for g in (v for g in globs for v in _glob_variants(g)):
         if g in ("*", "**", "/**"):
             return True
         if fnmatch.fnmatch(path, g) or (g.endswith("/**") and _under(path, g[:-3])):
