@@ -2,6 +2,7 @@
 
 The list file has one server per line: `npm:<package>` or `pypi:<package>`, optionally
 followed by ` -- <args>`. `{WORKSPACE}` in the args becomes the scan's sandbox workspace.
+A trailing ` | setup: <command>` runs that command in the workspace first (e.g. `git init`).
 Lines starting with # are ignored.
 
 Any real finding must be reported privately to the server's maintainers before it is
@@ -17,14 +18,16 @@ from pathlib import Path
 from ..scan import resolve_target, scan
 
 
-def parse_list(path: str | Path) -> list[tuple[str, list[str]]]:
+def parse_list(path: str | Path) -> list[tuple[str, list[str], list[list[str]]]]:
     out = []
     for line in Path(path).read_text().splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
+        line, _, setup = line.partition(" | setup: ")
         target, _, rest = line.partition(" -- ")
-        out.append((target.strip(), rest.split() if rest else []))
+        steps = [c.split() for c in setup.split(" && ")] if setup else []
+        out.append((target.strip(), rest.split() if rest else [], steps))
     return out
 
 
@@ -34,13 +37,13 @@ def realworld(list_file: str | Path, out: str | Path, fuzz: str = "guided", back
     out.mkdir(parents=True, exist_ok=True)
     results = out / "realworld.jsonl"
     done = {json.loads(l)["target"] for l in results.read_text().splitlines()} if results.exists() else set()
-    for target, args in parse_list(list_file):
+    for target, args, setup in parse_list(list_file):
         if target in done:
             continue
         progress(f"scanning {target} …")
         t = time.time()
         try:
-            r = scan(resolve_target(target, args), target=target, fuzz=fuzz, backend=backend)
+            r = scan(resolve_target(target, args), target=target, fuzz=fuzz, backend=backend, setup=setup)
             row = {"target": target, "server": r.server_name, "version": r.server_version, "verdict": r.verdict,
                    "tools": len(r.tools), "calls": len(r.calls),
                    "violations": [{"tool": v.tool, "severity": v.severity, "category": v.category,

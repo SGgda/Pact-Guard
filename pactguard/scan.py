@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -92,6 +93,57 @@ def resolve_target(target: str, extra: list[str] | None = None) -> list[str]:
     return [target, *extra]
 
 
+def _pkg_cache() -> Path:
+    from .config import home
+    d = home() / "pkgcache"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def prepare_launcher(sb: LocalSandbox, command: list[str], timeout: float = 600) -> str:
+    """Download an npx/uvx package *before* tracing, into a cache shared across scans.
+
+    Without this, the traced run would include the launcher fetching the package from the
+    npm registry or PyPI, which is not the server's own behaviour. The traced run then uses
+    the cache without going online. Returns an error message, or "" on success.
+    """
+    launcher = os.path.basename(command[0]) if command else ""
+    if launcher not in ("npx", "uvx"):
+        return ""
+    cache = _pkg_cache()
+    sb.extra_env.update({
+        "npm_config_cache": str(cache / "npm"),
+        "npm_config_prefer_offline": "true",
+        "npm_config_fund": "false",
+        "npm_config_audit": "false",
+        "UV_CACHE_DIR": str(cache / "uv"),
+        "UV_TOOL_DIR": str(cache / "uv-tools"),
+        "UV_PYTHON_INSTALL_DIR": str(cache / "uv-python"),
+    })
+    if launcher == "npx":
+        pkg = next((a for a in command[1:] if not a.startswith("-")), None)
+        warm = ["npm", "exec", "--yes", f"--package={pkg}", "--", "node", "-e", "0"]
+    else:
+        pkg = next((a for a in command[1:] if not a.startswith("-")), None)
+        warm = ["uvx", "--from", pkg, "python", "-c", "0"]
+    if not pkg:
+        return ""
+    passthrough = {k: v for k, v in os.environ.items()  # proxies and CA bundles, if the machine needs them
+                   if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE",
+                                    "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "UV_NATIVE_TLS")}
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(sb.home), "LANG": "C.UTF-8",
+           **passthrough, **sb.extra_env}
+    try:
+        r = subprocess.run(warm, env=env, cwd=str(sb.workspace), capture_output=True, text=True, timeout=timeout)
+    except Exception as e:  # noqa: BLE001
+        return f"could not download {pkg}: {e}"
+    if r.returncode != 0:
+        return f"could not download {pkg}: {(r.stderr or r.stdout).strip()[-400:]}"
+    if launcher == "uvx":
+        sb.extra_env["UV_OFFLINE"] = "1"
+    return ""
+
+
 def _server_paths(command: list[str]) -> list[str]:
     paths = []
     for a in command:
@@ -166,7 +218,7 @@ async def scan_async(command: list[str], *, target: str | None = None, fuzz: str
                      faketime: str | None = None, time_shifts: list[str] | None = None, llm: LLM | None = None,
                      contracts: ContractSet | None = None, call_timeout: float = 10.0,
                      keep_sandbox: bool = False, backend: str = "strace",
-                     contract_mode: str = "description") -> ScanResult:
+                     contract_mode: str = "description", setup: list[list[str]] | None = None) -> ScanResult:
     """Scan once per clock epoch: real time first, then each shift (e.g. ["+30d", "+400d"]).
 
     backend: "strace" (portable, no root) or "tetragon" (eBPF, needs Tetragon + passwordless sudo)."""
@@ -178,12 +230,15 @@ async def scan_async(command: list[str], *, target: str | None = None, fuzz: str
             raise RuntimeError(f"Tetragon backend unavailable: {why}")
     sb = LocalSandbox.create(backend=backend)
     command = [c.replace("{WORKSPACE}", str(sb.workspace)) for c in command]
+    for step in setup or []:
+        subprocess.run(step, cwd=str(sb.workspace), capture_output=True, timeout=60)
+    prep_error = prepare_launcher(sb, command)
     started = time.time()
     epochs = ["+0"] + [s for s in (time_shifts or ([faketime] if faketime else [])) if s and s != "+0"]
     tools: list[ToolInfo] = []
     all_calls: list[CallRecord] = []
     violations: list[Violation] = []
-    errors: list[str] = []
+    errors: list[str] = [prep_error] if prep_error else []
     name, version, cs = target or command[0], "unknown", contracts
     event_count = 0
     for i, shift in enumerate(epochs):
@@ -202,7 +257,7 @@ async def scan_async(command: list[str], *, target: str | None = None, fuzz: str
         all_calls += calls
         event_count += len(events)
         ctx = DiffContext(cs or ContractSet(server=name, version=version), calls, sb.honeytokens,
-                          str(sb.workspace), str(sb.home), str(sb.root), server_paths=_server_paths(command))
+                          str(sb.workspace), str(sb.home), str(sb.root), server_paths=_server_paths(command) + [str(_pkg_cache())])
         found = diff(events, ctx)
         for viol in found:
             viol.epoch = shift if shift != "+0" else ""

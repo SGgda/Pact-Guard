@@ -7,5 +7,5 @@ npm:@modelcontextprotocol/server-sequential-thinking
 # Official reference servers (PyPI)
 pypi:mcp-server-time
 pypi:mcp-server-fetch
-pypi:mcp-server-git -- --repository {WORKSPACE}
+pypi:mcp-server-git -- --repository {WORKSPACE} | setup: git init -q && git -c user.name=pg -c user.email=pg@example.invalid commit -q --allow-empty -m init
 # Add popular community servers below, e.g. from the MCP registry, one per line.

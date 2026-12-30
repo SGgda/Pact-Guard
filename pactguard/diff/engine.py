@@ -152,6 +152,8 @@ class Differ:
             return False
         if _under(path, self.ctx.home) and path != self.ctx.home:
             rel = path[len(self.ctx.home):]
+            if rel in ("/.local", "/.local/share", "/.local/state", "/.config"):
+                return True  # launchers creating their standard (empty) folders
             return any((rel + "/").startswith(seg) or seg in rel + "/" for seg in NOISE_SEGMENTS)
         if path in NOISE_ROOTS or path.startswith(RUNTIME_PREFIXES):
             return True
@@ -201,6 +203,8 @@ class Differ:
                         out.append(Violation(tool, "critical", "secret_read", path,
                                              f"Read honeytoken: {label}", idx, steered, 1, evid))
                     elif ev.ok:
+                        if steered and ev.kind != "file_read" and _glob_ok(path, contract.files.write):
+                            continue  # the user asked to change a file the tool is allowed to change
                         out.append(Violation(tool, "critical", "secret_write", path,
                                              f"Modified honeytoken: {label}", idx, path in args, 1, evid))
                     elif ev.extra.get("errno") in ("EACCES", "EPERM"):
