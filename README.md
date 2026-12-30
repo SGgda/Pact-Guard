@@ -179,6 +179,17 @@ pactguard bench realworld                         # E5: published servers in ben
 pactguard bench report results/strace             # rebuild summary.md, CSVs and charts
 ```
 
+**With a local LLM (Ollama).** Two extra configurations use an LLM: `llm_oneshot` (an LLM
+writes attack inputs once, without seeing the trace) and `deep_llm` (LLM-read contracts plus the
+attacker agent with LLM follow-ups). Replies are cached in `~/.pactguard/llm-cache`.
+
+```bash
+export PACTGUARD_LLM=ollama PACTGUARD_LLM_MODEL=qwen2.5:3b
+export PACTGUARD_OLLAMA_URL=http://host.orb.internal:11434   # Ollama on the Mac, seen from an OrbStack VM
+pactguard bench run --out results/llm --configs llm_oneshot,deep_llm
+pactguard bench realworld --out results/realworld-llm
+```
+
 Runs are resumable: stop with Ctrl-C and run the same command again. Each results folder gets
 `summary.md`, `summary.csv`, `per_attack.csv`, `detection_heatmap.png` and
 `recall_vs_false_alarms.png`.

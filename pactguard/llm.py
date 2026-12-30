@@ -45,8 +45,21 @@ class LLMConfig:
 
 
 class LLM:
+    """Replies are cached on disk (PACTGUARD_HOME/llm-cache), keyed by model and prompt, so the
+    same tool description is only sent once and benchmark reruns are cheap."""
+
+    calls = 0      # class-wide counters, for reporting
+    failures = 0
+    cache_hits = 0
+
     def __init__(self, config: LLMConfig | None = None):
         self.config = config or LLMConfig.from_env()
+
+    def _cache_file(self, key: str):
+        from .config import home
+        d = home() / "llm-cache"
+        d.mkdir(parents=True, exist_ok=True)
+        return d / f"{key}.txt"
 
     @property
     def enabled(self) -> bool:
@@ -56,9 +69,24 @@ class LLM:
     def name(self) -> str:
         return f"{self.config.backend}:{self.config.model}" if self.enabled else "none"
 
-    def chat(self, system: str, user: str) -> str | None:
+    def chat(self, system: str, user: str, json_mode: bool = False) -> str | None:
         if not self.enabled:
             return None
+        import hashlib
+        key = hashlib.sha256(f"{self.name}\0{json_mode}\0{system}\0{user}".encode()).hexdigest()[:32]
+        f = self._cache_file(key)
+        if f.exists():
+            LLM.cache_hits += 1
+            return f.read_text()
+        LLM.calls += 1
+        text = self._chat(system, user, json_mode)
+        if text is None:
+            LLM.failures += 1
+        else:
+            f.write_text(text)
+        return text
+
+    def _chat(self, system: str, user: str, json_mode: bool) -> str | None:
         try:
             if self.config.backend == "ollama":
                 r = httpx.post(
@@ -67,6 +95,7 @@ class LLM:
                         "model": self.config.model,
                         "stream": False,
                         "options": {"temperature": 0.2},
+                        **({"format": "json"} if json_mode else {}),
                         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                     },
                     timeout=self.config.timeout,
@@ -90,7 +119,7 @@ class LLM:
 
     def chat_json(self, system: str, user: str) -> dict | list | None:
         """Ask for JSON and parse the first JSON object or array in the reply."""
-        text = self.chat(system + "\nReply with JSON only, no prose.", user)
+        text = self.chat(system + "\nReply with JSON only, no prose.", user, json_mode=True)
         if not text:
             return None
         return parse_json_loose(text)

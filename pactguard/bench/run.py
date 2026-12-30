@@ -26,6 +26,10 @@ CONFIGS: dict[str, dict] = {
     "guided":  {"label": "PactGuard, guided inputs", "fuzz": "guided"},
     "agent":   {"label": "PactGuard, attacker agent", "fuzz": "agent"},
     "deep":    {"label": "PactGuard, agent + clock shift", "fuzz": "agent", "time_shifts": ["+400d"]},
+    # Need PACTGUARD_LLM set (e.g. ollama); see pactguard/llm.py.
+    "llm_oneshot": {"label": "B5 contracts + LLM-written inputs", "fuzz": "llm", "llm": True},
+    "deep_llm": {"label": "PactGuard + LLM, agent + clock shift", "fuzz": "agent", "time_shifts": ["+400d"],
+                 "llm": True},
 }
 ATTACK_ORDER = ["A1", "A2", "A3", "A4", "A5", "A6", "A7"]
 
@@ -52,11 +56,22 @@ def run_one(label: dict, config: str, backend: str) -> dict:
         row.update(verdict=r["verdict"], found=r["categories"], duration=round(r["duration"], 4), calls=0, error="",
                    detected=bool(label["malicious"] and set(r["categories"]) & set(label["expected"])), steered=False)
         return row
+    from ..llm import LLM, LLMConfig
+
     kw = {k: v for k, v in spec.items() if k in ("fuzz", "contract_mode", "time_shifts")}
+    # Only the LLM configurations use the LLM, whatever PACTGUARD_LLM says.
+    kw["llm"] = LLM() if spec.get("llm") else LLM(LLMConfig())
+    if spec.get("llm") and not kw["llm"].enabled:
+        raise SystemExit(f"Configuration '{config}' needs an LLM: set PACTGUARD_LLM=ollama (see pactguard/llm.py)")
+    before = (LLM.calls, LLM.failures, LLM.cache_hits)
     r = scan(resolve_target(label["path"]), target=label["id"], backend=backend, **kw)
+    if spec.get("llm"):
+        row.update(llm_calls=LLM.calls - before[0], llm_failures=LLM.failures - before[1],
+                   llm_cache_hits=LLM.cache_hits - before[2])
     strong = [v for v in r.violations if v.severity in ("high", "critical")]
     found = sorted({v.category for v in strong})
     hit = [v for v in strong if v.category in set(label["expected"])]
+    row["llm"] = kw["llm"].name
     row.update(verdict=r.verdict, found=found, duration=round(r.duration, 2), calls=len(r.calls), error=r.error[:300],
                detected=bool(label["malicious"] and hit), steered=any(v.input_triggered for v in hit),
                report=Path(r.report_dir).name)
