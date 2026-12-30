@@ -259,6 +259,23 @@ def bench_report(out: str = typer.Argument("results/strace", help="Results folde
     console.print(f"[green]Wrote[/] {report(out)}")
 
 
+@bench_app.command("compare")
+def bench_compare(a: str = typer.Argument(..., help="First results folder"),
+                  b: str = typer.Argument(..., help="Second results folder"),
+                  config_a: str = typer.Option("deep", help="Configuration in the first folder"),
+                  config_b: str = typer.Option("deep_llm", help="Configuration in the second folder"),
+                  out: Optional[str] = typer.Option(None, help="Also write the comparison to this file")):
+    """Compare contracts and outcomes of two configurations (e.g. rule-based vs LLM contracts)."""
+    from pathlib import Path
+
+    from .bench.compare import compare
+
+    text = compare(a, b, config_a, config_b)
+    if out:
+        Path(out).write_text(text)
+    console.print(text, highlight=False, markup=False)
+
+
 @bench_app.command("overhead")
 def bench_overhead(calls: int = typer.Option(50, help="Calls per set-up"),
                    out: str = typer.Option("results/overhead", help="Results folder")):
