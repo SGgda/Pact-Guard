@@ -88,10 +88,14 @@ h1 { font-size: 32px; line-height: 1.16; font-weight: 620; letter-spacing: -.02e
 .lane code { font-weight: 500; }
 .axis { display: flex; justify-content: space-between; gap: 16px; padding-top: 8px; color: var(--ink-2); font-size: 14px; }
 
-.decide { margin-top: 20px; padding: 18px 22px; display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; }
-.decide h3 { font-size: 16.5px; font-weight: 600; } .decide p { color: var(--ink-2); max-width: 62ch; }
-.decide.no { background: var(--bad-bg); border-color: transparent; } .decide #connect-here { flex-basis: 100%; } .decide #connect-here:empty { display: none; }
-
+.detail .next { margin-top: 20px; padding: 22px 24px; display: grid; gap: 14px; }
+.detail .next h2 { margin: 0; font-size: 22px; font-weight: 620; } .next.good h2 { color: var(--good); } .next.care h2 { color: var(--note); } .next.bad h2 { color: var(--bad); }
+.next.bad { background: var(--bad-bg); border-color: transparent; }
+.next .why { max-width: 72ch; margin-top: -8px; } .next .why + .why { margin-top: 0; color: var(--ink-2); }
+.next .do { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; } .next .do a { margin-left: 8px; }
+.next .now { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; } .next #connect-here:empty { display: none; }
+#letter { display: grid; gap: 14px; padding-top: 16px; border-top: 1px solid var(--line-2); } #letter[hidden] { display: none; }
+textarea { font: 13.5px/1.55 var(--mono); width: 100%; padding: 12px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--bg); color: var(--ink); resize: vertical; }
 .detail > .case { margin-top: 20px; }
 .case { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: 20px 46px; padding: 28px 0 34px; }
 .case + .case { border-top: 1px solid var(--line); }

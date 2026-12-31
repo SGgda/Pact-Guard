@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import config, connect as connect_mod, store
+from .. import advice, config, connect as connect_mod, store
 from ..sandbox import tetragon
 
 STATIC = Path(__file__).parent / "static"
@@ -62,8 +62,9 @@ def _report_summary(d: Path) -> dict | None:
         sev[v["severity"]] = sev.get(v["severity"], 0) + 1
     return {
         "trace": _trace(data),
+        "advice": advice.advise(advice.credit_inputs(data))["level"],
         "id": d.name,
-        "server": data["server"]["name"],
+        "server": data["server"]["name"] if data.get("tools") else data.get("target") or data["server"]["name"],
         "version": data["server"]["version"],
         "verdict": data["verdict"],
         "started": data["started"],
@@ -139,7 +140,7 @@ def overview():
     return {
         "servers": list(latest.values()),
         "approved": [{"name": a.name, "server": a.server_name, "version": a.version, "tools": len(a.tool_hashes),
-                      "approved_at": a.approved_at, "target": a.target, "report": Path(a.report_dir).name,
+                      "approved_at": a.approved_at, "target": a.target, "report": Path(a.report_dir).name, "limited": a.limited,
                       "apps": connected.get(a.name, [])} for a in approvals],
         "counts": {
             "scans": len(reports),
@@ -166,6 +167,10 @@ def report(rid: str):
     data = json.loads(p.read_text())
     data["id"] = rid
     data["trace"] = _trace(data)
+    advice.credit_inputs(data)
+    data["advice"] = advice.advise(data)
+    data["message"] = advice.message(data)
+    data["again"] = advice.again(data, {p.name for p in EXAMPLES.glob("*.py")})
     return data
 
 
@@ -203,6 +208,7 @@ class ScanRequest(BaseModel):
     backend: str = "strace"
     time_shift: str = ""
     arguments: list[str] = []
+    refresh: bool = False  # look for a newer version of the package
 
 
 @app.post("/api/scans")
@@ -234,7 +240,7 @@ def start_scan(req: ScanRequest):
         try:
             shifts = [s for s in req.time_shift.split(",") if s] or None
             r = scan(resolve_target(target, req.arguments), target=req.target, fuzz=req.fuzz, backend=req.backend,
-                     time_shifts=shifts)
+                     time_shifts=shifts, refresh=req.refresh)
             with _jobs_lock:
                 JOBS[job].update(status="done", report=Path(r.report_dir).name, verdict=r.verdict, error=r.error)
         except Exception as e:  # noqa: BLE001
@@ -256,17 +262,28 @@ def scan_status(job: str):
 class ApproveRequest(BaseModel):
     report: str
     name: str | None = None
+    limited: bool = False
 
 
 @app.post("/api/approve")
 def approve(req: ApproveRequest):
     data = report(req.report)
-    if data["verdict"] in ("FAIL", "ERROR"):
+    limited = req.limited and data["verdict"] == "FAIL" and data["advice"]["level"] == "care"
+    if data["verdict"] in ("FAIL", "ERROR") and not limited:
         raise HTTPException(400, f"cannot approve a server whose scan verdict is {data['verdict']}")
     data["report_dir"] = str(config.reports_dir() / req.report)
     a = store.approval_from_report(data, req.name)
+    a.limited = limited
+    before = store.load_approval(a.name)
     store.save_approval(a)
-    store.log_event(a.name, "", "approved", f"version {a.version}, {len(a.tool_hashes)} tools pinned")
+    if limited:
+        from ..proxy.trial import starts
+        problem = starts(a.name)
+        if problem:
+            store.save_approval(before) if before else store.delete_approval(a.name)
+            raise HTTPException(400, f"It does not work with these limits: {problem}. Look for another server.")
+    store.log_event(a.name, "", "approved", f"version {a.version}, {len(a.tool_hashes)} tools pinned"
+                    + (", with limits" if limited else ""))
     return {"name": a.name, "version": a.version, "tools": len(a.tool_hashes)}
 
 

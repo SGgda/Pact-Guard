@@ -257,6 +257,15 @@ class Proxy:
         self.events = [e for e in self.events if e.ts > end + 0.1]
         violations = [v for v in Differ(ctx).run(window) if v.tool == tool]
         bad = [v for v in violations if SEVERITY_ORDER[v.severity] >= SEVERITY_ORDER["high"]]
+        if self.approval.limited:
+            # Used with limits: an action that failed did no harm. Anything that got through still ends the session.
+            stopped = [v for v in bad if v.evidence and v.count <= len(v.evidence)
+                       and all(e.get("ok") is False for e in v.evidence)]
+            bad = [v for v in bad if v not in stopped]
+            if stopped and not bad:
+                store.log_event(self.name, tool, "limited", f"{stopped[0].message}: {stopped[0].target}. It was stopped.",
+                                "medium", {"arguments": args})
+                return msg
         if bad:
             worst = bad[0]
             reason = f"'{tool}' broke its contract. {worst.message}: {worst.target}."

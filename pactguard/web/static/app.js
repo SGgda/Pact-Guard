@@ -21,7 +21,7 @@ const backendName = (b) => (b === "tetragon" ? "eBPF" : "strace");
 const calmMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const RANK = { critical: 3, high: 2, medium: 1, low: 0 };
 const VERDICT = { PASS: "Kept its promise", WARN: "Minor notes", FAIL: "Broke its promise" };
-const SHORT = { PASS: "Kept", WARN: "Notes", FAIL: "Broke" };
+const LEVEL = { ok: ["PASS", "OK to use"], care: ["WARN", "Use with care"], avoid: ["FAIL", "Avoid"], incomplete: ["", "Not tested"] };
 const verdict = (v) => `<span class="verdict ${esc(v)}">${VERDICT[v] || esc(v)}</span>`;
 
 /* Sandbox paths are random temporary folders; show what they stand for. */
@@ -129,20 +129,21 @@ function wireConnect(root, refresh) {
 }
 
 /* ------------------------------------------------------------ servers: list and story */
-const row = (r, dated) => `<a class="row" href="#/report/${esc(r.id)}" data-id="${esc(r.id)}"><b>${esc(r.server)}</b><span class="verdict ${esc(r.verdict)}">${SHORT[r.verdict] || esc(r.verdict)}</span>
+const row = (r, dated) => `<a class="row" href="#/report/${esc(r.id)}" data-id="${esc(r.id)}"><b>${esc(r.server)}</b><span class="verdict ${LEVEL[r.advice][0]}">${LEVEL[r.advice][1]}</span>
   <span class="trace"></span>${dated ? `<small>${when(r.started)}, ${esc(r.fuzz)} inputs, ${backendName(r.backend)}${r.epochs.length > 1 ? `, clock ${esc(r.epochs.slice(1).join(", "))}` : ""}</small>` : ""}</a>`;
 
 async function browse(id, everything) {
   const mode = everything ? "all" : "latest";
   let split = view.querySelector(`.split[data-mode="${mode}"]`);
   if (!split || (id && !split.querySelector(`[data-id="${CSS.escape(id)}"]`))) {
-    const o = await api("/api/overview"), total = o.counts.servers, bad = o.counts.failing;
+    const o = await api("/api/overview"), total = o.counts.servers;
     if (!total) return welcome();
-    const order = { FAIL: 0, WARN: 1, PASS: 2 };
-    let rows = everything ? await api("/api/reports") : o.servers.slice().sort((a, b) => order[a.verdict] - order[b.verdict] || (b.severity.critical || 0) - (a.severity.critical || 0) || b.started - a.started);
+    const order = { avoid: 0, care: 1, incomplete: 2, ok: 3 }, count = (k) => o.servers.filter((r) => r.advice === k).length;
+    const summary = [[count("avoid"), "to avoid"], [count("care"), "to use with care"]].filter(([n]) => n).map(([n, t]) => `${n} ${t}`).join(", ");
+    let rows = everything ? await api("/api/reports") : o.servers.slice().sort((a, b) => order[a.advice] - order[b.advice] || (b.severity.critical || 0) - (a.severity.critical || 0) || b.started - a.started);
     if (id && !everything && !rows.some((r) => r.id === id)) return browse(id, true);
     view.innerHTML = `<div class="split" data-mode="${mode}"><nav class="list" aria-label="${everything ? "Scans" : "Servers"}">
-      <h2>${everything ? `All ${rows.length} scans` : bad ? `${bad} of ${total} broke ${bad === 1 ? "its" : "their"} promise` : total === 1 ? "It kept its promise" : `All ${total} kept their promises`}</h2>
+      <h2>${everything ? `All ${rows.length} scans` : summary || plural(total, "server")}</h2>
       ${rows.map((r) => row(r, everything)).join("")}
       ${everything ? `<a class="more" href="#/">Latest scan of each server</a>` : o.counts.scans > total ? `<a class="more" href="#/scans">All ${o.counts.scans} scans</a>` : ""}</nav>
       <div class="detail" id="detail"></div></div>`;
@@ -198,19 +199,18 @@ async function report(id, box) {
   const V = (t) => d.tool_verdicts[t.name] || "PASS", order = { FAIL: 0, WARN: 1, PASS: 2 };
   const tools = d.tools.slice().sort((a, b) => order[V(a)] - order[V(b)]);
   const loud = tools.filter((t) => of(t.name).length), calm = tools.filter((t) => !of(t.name).length), one = d.tools.length === 1;
-  const worst = vs[0], approved = o.approved.find((a) => a.report === id);
+  const worst = vs[0], approved = o.approved.find((a) => a.report === id), mine = o.approved.find((a) => a.name === name && a.apps.length);
   const story = !worst ? (d.error ? "The test did not finish, so this result is incomplete." : `PactGuard tested ${one ? "its tool" : `all ${d.tools.length} of its tools`} and found nothing beyond what ${one ? "it says it does" : "they say they do"}.`)
     : `${worst.tool.startsWith("<") ? "Outside any call, it" : `<code>${esc(worst.tool)}</code>`} ${esc(lowerFirst(headline(worst)))}${worst.category === "exfiltration" ? "" : worst.input_triggered ? " when PactGuard gave it a tricky input" : ", which its description never mentions"}.`;
   const epochs = (d.clock_epochs || []).filter((e) => e !== "+0");
-  const drawn = [...loud, ...calm.slice(0, loud.length > 1 ? 0 : loud.length ? 2 : 6)], hidden = tools.length - drawn.length, lanes = drawn.length + (stray.length ? 1 : 0);
+  const drawn = [...loud.slice(0, 6), ...calm.slice(0, loud.length > 1 ? 0 : loud.length ? 2 : 6)], hidden = tools.length - drawn.length, lanes = drawn.length + (stray.length ? 1 : 0);
   const lane = (label, key, quiet) => `<div class="lane ${lanes === 1 ? "only" : ""} ${quiet ? "calm" : ""}"><span>${label}</span><span class="trace" data-tool="${esc(key)}"></span></div>`;
   box.innerHTML = `<a class="back" href="#/">All servers</a>
-    <h1>${esc(name)} ${d.verdict === "FAIL" ? "broke its promise" : d.verdict === "WARN" ? "kept its promise, with minor notes" : "kept its promise"}</h1>
+    <h1>${esc(d.advice.headline)}</h1>
     <p class="lead">${story}</p>${d.error ? `<p class="error facts">${esc(d.error)}</p>` : ""}
     <figure class="card chart">${drawn.map((t) => lane(`<code>${esc(t.name)}</code>`, t.name, !of(t.name).length)).join("")}${stray.length ? lane("No tool running", "<") : ""}
-      <figcaption class="axis"><span>${vs.length ? "Choose a peak to see what happened." : "No peaks: nothing unexpected."}${hidden > 0 ? ` ${plural(hidden, "calm tool")} not drawn.` : ""}</span><span>${plural(d.calls.length, "call")} in ${d.duration_s} s</span></figcaption></figure>
-    <section class="card decide ${d.verdict === "FAIL" ? "no" : ""}">${d.verdict === "FAIL" ? `<div><h3>Do not add this server to your AI app</h3><p>PactGuard will not approve a server that broke its promise.</p></div>`
-      : `<div><h3 id="decide-title">${approved ? "Approved" : "Ready to use it?"}</h3><p>Approving locks in what each tool may do. If the server changes later, PactGuard stops it.</p></div>${approved ? "" : `<button id="approve">Approve</button>`}<div id="connect-here"></div>`}</section>
+      <figcaption class="axis"><span>${vs.length ? "Choose a peak to see what happened." : "No peaks: nothing unexpected."}${hidden > 0 ? ` ${plural(hidden, loud.length > 6 ? "more tool" : "calm tool")} not drawn.` : ""}</span><span>${plural(d.calls.length, "call")} in ${d.duration_s} s</span></figcaption></figure>
+    ${nextPanel(d, approved, mine)}
     ${loud.length + stray.length > 1 && (loud.length > 1 || stray.length) ? `<h2>What it said, and what it did</h2>` : ""}
     ${loud.length || stray.length ? `<div>` : ""}
     ${loud.map((t) => `<article class="case">${loud.length > 1 || stray.length ? `<h3><code>${esc(t.name)}</code>${verdict(V(t))}</h3>` : ""}
@@ -233,22 +233,65 @@ async function report(id, box) {
       a.classList.add("lit"); a.scrollIntoView({ behavior: calmMotion ? "auto" : "smooth", block: "center" });
     }, (i) => headline(d.violations[i]));
   });
+  wireNext(d, box, approved, mine, info);
+}
+
+/* ------------------------------------------------------------ what next? */
+function nextPanel(d, approved, mine) {
+  const a = d.advice, tone = { ok: "good", care: "care", avoid: "bad", incomplete: "" }[a.level];
+  const main = approved || a.level === "avoid" || a.level === "incomplete" ? ""
+    : a.level === "care" ? `<button data-do="approve" data-limited="1">Use it with limits</button>` : `<button data-do="approve">Approve</button>`;
+  return `<section class="card next ${tone}" aria-labelledby="next-title">
+    <h2 id="next-title">${esc(a.title)}</h2><p class="why">${esc(a.why)}</p>
+    ${mine && a.level === "avoid" ? `<div class="now"><p><b>It is in ${mine.apps.map((x) => esc(appInfo.apps[x])).join(" and ")} right now.</b></p>
+      ${mine.apps.map((x) => `<button data-off="${esc(x)}">Remove from ${esc(appInfo.apps[x])}</button>`).join("")}</div>` : ""}
+    ${a.level === "care" && !approved ? `<p class="why">With limits, PactGuard stops it from ${esc(a.blocks.length > 1 ? `${a.blocks.slice(0, -1).join(", ")} and ${a.blocks[a.blocks.length - 1]}` : a.blocks[0] || "doing anything it did not declare")}. Some features may stop working.</p>` : ""}
+    <div class="do">${main}
+      ${d.again ? `<button class="plain" data-do="again">Check again</button>` : ""}
+      ${d.message ? `<button class="plain" data-do="write" aria-expanded="false" aria-controls="letter">Tell the author</button>` : ""}</div>
+    <div class="job" id="next-job" role="status"></div>
+    <div id="connect-here"></div>
+    ${d.message ? `<div id="letter" hidden><label>Subject<input type="text" readonly value="${esc(d.message.subject)}"></label>
+      <label>Message<textarea readonly rows="14">${esc(d.message.body)}</textarea></label>
+      <div class="do"><button data-do="copy">Copy message</button>${d.message.page ? `<a href="${esc(d.message.page)}" target="_blank" rel="noopener noreferrer">Find the author on its package page</a>` : ""}</div>
+      <p class="hint">Read it before you send it. Contact the author privately first, and give them time to answer before you post about it.</p></div>` : ""}
+  </section>`;
+}
+
+function wireNext(d, box, approved, mine, info) {
+  const panel = box.querySelector(".next"), job = document.getElementById("next-job"), on = (k) => panel.querySelector(`[data-do="${k}"]`);
   const connectHere = (n, list, text) => {
     const at = document.getElementById("connect-here");
     at.innerHTML = connectPanel(n, list, info);
     if (text) at.querySelector(".connect-msg").textContent = text;
     wireConnect(at, async (m) => connectHere(n, (await api("/api/overview")).approved.find((x) => x.name === n).apps, m));
   };
-  if (approved) connectHere(approved.name, approved.apps);
-  const btn = document.getElementById("approve");
-  if (btn) btn.onclick = async () => {
-    btn.disabled = true;
+  if (approved) { document.getElementById("next-title").textContent = approved.limited ? "Approved with limits" : "Approved"; connectHere(approved.name, approved.apps); }
+  const ok = on("approve");
+  if (ok) ok.onclick = async () => {
+    const limited = Boolean(ok.dataset.limited);
+    ok.disabled = true; job.textContent = limited ? "Starting it with the limits on, to see if it still works…" : "";
     try {
-      const a = await post("/api/approve", { report: id });
-      document.getElementById("decide-title").textContent = "Approved. Now add it to your AI app";
-      btn.remove(); connectHere(a.name, (await api("/api/overview")).approved.find((x) => x.name === a.name).apps);
-    } catch (e) { toast(e.message); btn.disabled = false; }
+      const a = await post("/api/approve", { report: d.id, limited });
+      document.getElementById("next-title").textContent = `Approved${limited ? " with limits" : ""}. Now add it to your AI app`;
+      job.textContent = limited ? "It starts with the limits on." : "";
+      ok.remove(); connectHere(a.name, (await api("/api/overview")).approved.find((x) => x.name === a.name).apps);
+    } catch (e) { job.innerHTML = `<span class="error">${esc(e.message)}</span>`; ok.disabled = false; }
   };
+  const again = on("again");
+  if (again) again.onclick = () => startScan(again, d.again.target, job, d.again.arguments, { ...d.again, refresh: true });
+  const write = on("write"), letter = document.getElementById("letter");
+  if (write) write.onclick = () => { letter.hidden = !letter.hidden; write.setAttribute("aria-expanded", String(!letter.hidden)); };
+  if (on("copy")) on("copy").onclick = async () => {
+    const text = letter.querySelector("textarea");
+    try { await navigator.clipboard.writeText(text.value); } catch (e) { text.select(); document.execCommand("copy"); }
+    toast("Message copied");
+  };
+  panel.querySelectorAll("[data-off]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { toast((await post("/api/disconnect", { name: mine.name, client: b.dataset.off })).message); b.remove(); if (!panel.querySelector("[data-off]")) panel.querySelector(".now").remove(); }
+    catch (e) { job.innerHTML = `<span class="error">${esc(e.message)}</span>`; b.disabled = false; }
+  }));
 }
 
 /* ------------------------------------------------------------ check a server */
@@ -285,15 +328,16 @@ async function run() {
   };
 }
 
-async function startScan(btn, target, out, args = []) {
-  const get = (id) => document.getElementById(id).value;
+async function startScan(btn, target, out, args = [], options = null) {
+  const get = (id) => document.getElementById(id).value, repeat = Boolean(options);
+  options = options || { backend: get("backend"), fuzz: get("fuzz"), time_shift: get("shift") };
   btn.disabled = true;
   out.innerHTML = `${TESTING}${target.includes(":") ? "Downloading it, then calling every tool. This can take a minute or two." : "Calling every tool and recording what happens."}`;
   try {
-    let job = await post("/api/scans", { target, arguments: args, backend: get("backend"), fuzz: get("fuzz"), time_shift: get("shift") });
+    let job = await post("/api/scans", { target, arguments: args, backend: options.backend, fuzz: options.fuzz, time_shift: options.time_shift, refresh: repeat });
     while (job.status === "running") { await new Promise((r) => setTimeout(r, 700)); job = await api(`/api/scans/${job.id}`); }
     if (job.status !== "done") throw new Error(`The scan failed: ${job.error}`);
-    if (target.includes(":") && document.body.contains(out)) { location.hash = `#/report/${job.report}`; return; }
+    if ((repeat || target.includes(":")) && document.body.contains(out)) { location.hash = `#/report/${job.report}`; return; }
     out.innerHTML = `${verdict(job.verdict)}. <a href="#/report/${esc(job.report)}">See what happened</a>`;
   } catch (e) { out.innerHTML = `<span class="error">${esc(e.message)}</span>`; }
   btn.disabled = false;
@@ -305,7 +349,7 @@ async function servers(message, forName) {
   view.innerHTML = `<div class="page"><h1>Protected servers</h1>
       <p class="lead">PactGuard starts these for your AI app, keeps each one to its folder and its promises, and stops it if it changes.</p>
     ${o.approved.length ? `<div class="card guarded">${o.approved.map((a) => `<article><h3>${esc(a.name)}</h3>
-        <p class="quiet">${a.version !== "unknown" ? `Version ${esc(a.version)}, ` : ""}${plural(a.tools, "tool")}, approved ${when(a.approved_at)}. <a href="#/report/${esc(a.report)}">See its report</a></p>
+        <p class="quiet">${a.version !== "unknown" ? `Version ${esc(a.version)}, ` : ""}${plural(a.tools, "tool")}, approved ${a.limited ? "with limits " : ""}${when(a.approved_at)}. <a href="#/report/${esc(a.report)}">See its report</a></p>
         ${connectPanel(a.name, a.apps, info)}</article>`).join("")}</div>`
       : `<p class="card empty">None yet. <a href="#/run">Check a server</a>, then approve it from its report.</p>`}</div>`;
   view.querySelectorAll(".connect").forEach((p) => {
@@ -315,10 +359,10 @@ async function servers(message, forName) {
 }
 
 /* ------------------------------------------------------------ live */
-const ACTION = { blocked: "Blocked", quarantine: "Stopped", drift: "Changed", allowed: "Allowed", approved: "Approved", started: "Started", rescan: "Rechecked" };
+const ACTION = { blocked: "Blocked", quarantine: "Stopped", limited: "Limited", drift: "Changed", allowed: "Allowed", approved: "Approved", started: "Started", rescan: "Rechecked" };
 const reason = (e) => { const s = tidy(e.reason).replace(/`/g, "").replace(/^version unknown, /i, "").replace(/^1 tools/, "1 tool").replace(/, 1 tools/, ", 1 tool").replace(/\s*·\s*/g, ", "); return upperFirst(s); };
 const isBad = (e) => e.action === "blocked" || e.action === "quarantine";
-const logRow = (e, fresh) => `<li class="${isBad(e) ? "bad" : e.action === "drift" ? "warn" : ""}${fresh ? " fresh" : ""}"><time>${clock(e.ts)}</time><b>${ACTION[e.action] || esc(e.action)}</b>
+const logRow = (e, fresh) => `<li class="${isBad(e) ? "bad" : e.action === "drift" || e.action === "limited" ? "warn" : ""}${fresh ? " fresh" : ""}"><time>${clock(e.ts)}</time><b>${ACTION[e.action] || esc(e.action)}</b>
   <span>${esc(e.server)}${e.tool ? `<br><code>${esc(e.tool)}</code>` : ""}</span><span class="quiet">${esc(reason(e))}</span></li>`;
 const log = (events) => `<ol class="card log" id="log">${events.map((e) => logRow(e)).join("")}</ol>`;
 
@@ -333,8 +377,8 @@ async function live() {
   const alarm = (e) => { document.getElementById("alarm").innerHTML = `<div class="alarm"><strong>Stopped ${esc(e.tool || e.server)}</strong><p>${esc(e.server)}. ${esc(reason(e))}</p></div>`; };
   const draw = () => {
     const now = Date.now() / 1000, x = (e) => 1 - (now - e.ts) / WINDOW, recent = seen.filter((e) => now - e.ts < WINDOW);
-    pen.trace = { calls: recent.filter((e) => !isBad(e) && e.action !== "drift").map(x),
-      spikes: recent.filter((e) => isBad(e) || e.action === "drift").map((e) => ({ x: x(e), severity: isBad(e) ? "critical" : "medium" })) };
+    pen.trace = { calls: recent.filter((e) => !isBad(e) && e.action !== "drift" && e.action !== "limited").map(x),
+      spikes: recent.filter((e) => isBad(e) || e.action === "drift" || e.action === "limited").map((e) => ({ x: x(e), severity: isBad(e) ? "critical" : "medium" })) };
     drawTrace(pen);
   };
   const last = events.find(isBad);

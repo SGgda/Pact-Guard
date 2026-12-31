@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import time
@@ -41,6 +42,7 @@ class Approval(BaseModel):
     approved_at: float = Field(default_factory=time.time)
     report_dir: str = ""
     verdict: str = "PASS"
+    limited: bool = False  # approved despite undeclared behaviour: actions the kernel stops do not end the session
     violations: list[dict] = Field(default_factory=list)
 
 
@@ -52,6 +54,10 @@ def save_approval(a: Approval) -> Path:
     p = approval_path(a.name)
     p.write_text(a.model_dump_json(indent=2))
     return p
+
+
+def delete_approval(name: str) -> None:
+    approval_path(name).unlink(missing_ok=True)
 
 
 def load_approval(name: str) -> Approval | None:
@@ -105,6 +111,8 @@ def _db() -> sqlite3.Connection:
 
 def log_event(server: str, tool: str, action: str, reason: str, severity: str = "info",
               detail: dict | None = None) -> None:
+    if os.environ.get("PACTGUARD_TRIAL"):
+        return
     try:
         with _db() as con:
             con.execute("INSERT INTO events(ts,server,tool,action,severity,reason,detail) VALUES(?,?,?,?,?,?,?)",

@@ -34,6 +34,8 @@ In the dashboard:
 1. **Check a server:** enter its npm or PyPI name. PactGuard runs it with fake files and secrets.
 2. **Read the verdict.** A server that fails cannot be approved there.
 3. **Approve it**, then choose **Add to Claude Desktop** or **Add to Cursor**, and restart that app.
+   Every report also says what to do next: use it, use it **with limits** (undeclared actions are blocked and
+   PactGuard first checks that the server still starts), or avoid it, plus a draft message to the author.
 4. Use the app as usual. The Live page shows every call; on a Mac you get a notification for each block.
 
 The same from a terminal: `pactguard scan npm:<name>`, `pactguard approve --name notes`,
