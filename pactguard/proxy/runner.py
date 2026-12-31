@@ -20,6 +20,7 @@ import asyncio
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -32,6 +33,7 @@ from ..harness.client import CallRecord
 from ..sandbox.honeytokens import Honeytokens
 from ..sandbox.local import STRACE_SYSCALLS
 from ..trace import StraceReader
+from .package import Package, PackageError, resolve
 
 
 def _log(msg: str) -> None:
@@ -41,7 +43,6 @@ def _log(msg: str) -> None:
 def _notify(title: str, body: str) -> None:
     if shutil.which("notify-send"):
         try:
-            import subprocess
             subprocess.Popen(["notify-send", title, body], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             pass
@@ -56,6 +57,8 @@ class Proxy:
         if not self.command:
             raise SystemExit(f"No command given and no approved server named {name!r}.")
         self.workspace = os.path.realpath(workspace)
+        self.command = [a.replace("{WORKSPACE}", self.workspace) for a in self.command]
+        self.package: Package | None = None
         self.home = os.path.realpath(os.path.expanduser("~"))
         self.enforce = enforce
         self.trace = trace and shutil.which("strace") is not None
@@ -86,6 +89,9 @@ class Proxy:
         if self.enforce and self.approval:
             (self.tmp / "tmp").mkdir(exist_ok=True)
             policy = compile_policy(self.approval.contracts, cmd, self.workspace, self.home, str(self.tmp / "tmp"))
+            if self.package:
+                policy["read"] = sorted({*policy["read"], self.package.folder})
+                policy["exec"] = sorted({*policy["exec"], *self.package.programs})
             policy["status_file"] = str(self.tmp / "landlock.json")
             (self.tmp / "policy.json").write_text(json.dumps(policy))
             cmd = [sys.executable, "-m", "pactguard.enforce.landlock", str(self.tmp / "policy.json"), "--", *cmd]
@@ -94,7 +100,25 @@ class Proxy:
                    "-o", str(self.trace_file), "--", *cmd]
         return cmd
 
+    def prepare_package(self) -> None:
+        """npm/PyPI servers: make sure the package is downloaded before the server is locked down,
+        then start its own program from that copy (see package.py)."""
+        launcher = os.path.basename(self.command[0])
+        if launcher not in ("npx", "uvx") or not self.approval:
+            return
+        from ..scan import launcher_env, warm_package
+        env = {**os.environ, **launcher_env()}
+        err = warm_package(self.command, env, self.workspace)
+        if err:
+            _log(err + " (using the copy from the last scan, if there is one)")
+        try:
+            self.package = resolve(self.command, env, self.workspace)
+        except (PackageError, OSError, subprocess.SubprocessError) as e:
+            raise SystemExit(f"[pactguard] cannot start {self.name}: {e}")
+        self.command = self.package.command
+
     async def start(self) -> None:
+        await asyncio.to_thread(self.prepare_package)
         cmd = self.launch_command()
         self.proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, cwd=self.workspace,
@@ -227,7 +251,8 @@ class Proxy:
                 break
         rec = CallRecord(self.calls, tool, args, start, end, True)
         ctx = DiffContext(self.approval.contracts, [rec], self.secrets, self.workspace, self.home, str(self.tmp),
-                          server_paths=[str(Path(a).parent) for a in self.command if os.path.isabs(a) and os.path.exists(a)])
+                          server_paths=[str(Path(a).parent) for a in self.command if os.path.isabs(a) and os.path.isfile(a)]
+                          + ([self.package.folder] if self.package else []))
         window = [e for e in self.events if start - 0.05 <= e.ts <= end + 0.1]
         self.events = [e for e in self.events if e.ts > end + 0.1]
         violations = [v for v in Differ(ctx).run(window) if v.tool == tool]

@@ -1,0 +1,152 @@
+#!/bin/bash
+# PactGuard for macOS. PactGuard needs a Linux kernel, so it lives in a small isolated OrbStack
+# machine; this command passes everything on to it. The machine sees one Mac folder,
+# ~/PactGuard, and cannot run Mac commands. Editing AI app settings happens here, on the Mac.
+set -u
+
+MACHINE="${PACTGUARD_MACHINE:-pactguard-app}"
+SHARED="$HOME/PactGuard"
+SELF="$HOME/.local/bin/pactguard"
+LIB="$HOME/.local/share/pactguard"
+PORT=8765
+INSTALLER="https://raw.githubusercontent.com/SGgda/pact-guard/main/install.sh"
+
+die() { printf 'pactguard: %s\n' "$*" >&2; exit 1; }
+
+# AI apps start this command with a very short PATH, so look for orb in its usual places too.
+ORB="$(command -v orb 2>/dev/null || true)"
+for p in /usr/local/bin/orb /opt/homebrew/bin/orb "$HOME/.orbstack/bin/orb" \
+         /Applications/OrbStack.app/Contents/MacOS/bin/orb; do
+  [ -z "$ORB" ] && [ -x "$p" ] && ORB="$p"
+done
+[ -n "$ORB" ] || die "OrbStack was not found. Install it from https://orbstack.dev and open it once."
+
+vm() {
+  "$ORB" -m "$MACHINE" /usr/bin/env PACTGUARD_HOST=mac "PACTGUARD_HOST_WORKSPACE=$SHARED" \
+    "PACTGUARD_HOST_COMMAND=$SELF" "$@"
+}
+vmpg() { vm /usr/local/bin/pactguard "$@"; }
+
+notify() {  # title, text
+  osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' \
+    -e 'end run' "$1" "$2" >/dev/null 2>&1 </dev/null || true
+}
+
+app_label() { case "$1" in claude-desktop) echo "Claude Desktop";; cursor) echo "Cursor";; esac; }
+app_config() {
+  case "$1" in
+    claude-desktop) echo "$HOME/Library/Application Support/Claude/claude_desktop_config.json" ;;
+    cursor) echo "$HOME/.cursor/mcp.json" ;;
+  esac
+}
+
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9_.-]{1,60}$ ]]; }
+valid_folder() {
+  case "$1" in *"/../"*|*"/..") return 1 ;; esac
+  case "$1" in "$SHARED"|"$SHARED"/*) return 0 ;; esac
+  return 1
+}
+
+# edit_app connect|disconnect <app> <server> <folder>   prints an error and returns 1 on failure
+edit_app() {
+  local op="$1" client="$2" name="$3" ws="$4" cfg tmp
+  cfg="$(app_config "$client")"
+  [ -n "$cfg" ] || { echo "unknown app: $client"; return 1; }
+  valid_name "$name" || { echo "bad server name"; return 1; }
+  if [ "$op" = connect ]; then
+    valid_folder "$ws" || { echo "servers can only use folders inside $SHARED"; return 1; }
+  elif [ "$op" != disconnect ]; then
+    echo "unknown request"; return 1
+  fi
+  mkdir -p "$(dirname "$cfg")" || { echo "cannot create the settings folder for $(app_label "$client")"; return 1; }
+  [ -s "$cfg" ] || echo '{}' > "$cfg"
+  tmp="$(mktemp)"
+  if ! osascript -l JavaScript "$LIB/edit_config.js" "$op" "$name" "$SELF" "$ws" < "$cfg" > "$tmp" 2>/dev/null \
+      || [ ! -s "$tmp" ]; then
+    rm -f "$tmp"; echo "$cfg is not a valid settings file. Nothing was changed."; return 1
+  fi
+  cp -p "$cfg" "$cfg.pactguard-backup" && cat "$tmp" > "$cfg" || { rm -f "$tmp"; echo "could not write $cfg"; return 1; }
+  rm -f "$tmp"
+}
+
+cmd_install() {  # install|uninstall NAME --client APP [--workspace DIR]
+  local op="$1" name="" client="" ws="" err; shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --client) client="${2:-}"; shift ;;
+      --client=*) client="${1#*=}" ;;
+      --workspace) ws="${2:-}"; shift ;;
+      --workspace=*) ws="${1#*=}" ;;
+      --help) vmpg "$op" --help; exit ;;
+      -*) die "unknown option $1" ;;
+      *) name="$1" ;;
+    esac
+    shift || break
+  done
+  [ -n "$name" ] && [ -n "$client" ] || die "usage: pactguard $op NAME --client claude-desktop|cursor|claude-code"
+  if [ "$client" = claude-code ] || [ -z "$(app_config "$client")" ]; then
+    if [ -n "$ws" ]; then vmpg "$op" "$name" --client "$client" --workspace "$ws"; else vmpg "$op" "$name" --client "$client"; fi
+    exit
+  fi
+  if [ "$op" = install ]; then
+    ws="$(vmpg host-check "$name" "$client" ${ws:+"$ws"} </dev/null)" || exit 1
+    err="$(edit_app connect "$client" "$name" "$ws")" || die "$err"
+    vmpg host-done "$name" "$client" --connected </dev/null
+    echo "Added $name to $(app_label "$client"). Quit it completely (Cmd+Q) and open it again."
+  else
+    err="$(edit_app disconnect "$client" "$name" -)" || die "$err"
+    vmpg host-done "$name" "$client" --disconnected </dev/null
+    echo "Removed $name from $(app_label "$client"). Quit it completely (Cmd+Q) and open it again."
+  fi
+}
+
+cmd_dashboard() {
+  local url="http://localhost:$PORT" tag rid op client name ws err
+  if curl -s -o /dev/null --max-time 2 "$url"; then
+    die "something is already using port $PORT on this Mac (maybe another PactGuard dashboard). Close it first."
+  fi
+  (
+    for _ in $(seq 1 60); do
+      curl -s -o /dev/null --max-time 1 "$url" && { open "$url"; exit; }
+      sleep 0.5
+    done
+    echo "The dashboard did not answer at $url." >&2
+  ) &
+  echo "PactGuard dashboard: $url   (keep this window open; Ctrl+C to stop)"
+  # The machine cannot touch the Mac, so the dashboard asks for changes by printing a line here.
+  vm PACTGUARD_BRIDGE=1 /usr/local/bin/pactguard dashboard --port "$PORT" "$@" </dev/null |
+    while IFS=$'\t' read -r tag rid op client name ws; do
+      if [ "$tag" != PGHOST ]; then printf '%s\n' "$tag"; continue; fi
+      [[ "$rid" =~ ^[0-9a-f]{32}$ ]] || continue
+      if err="$(edit_app "$op" "$client" "$name" "$ws")"; then
+        vmpg host-reply "$rid" ok </dev/null
+        if [ "$op" = connect ]; then notify "PactGuard" "Added $name to $(app_label "$client")"
+        else notify "PactGuard" "Removed $name from $(app_label "$client")"; fi
+      else
+        vmpg host-reply "$rid" "$err" </dev/null
+      fi
+    done
+}
+
+# Runs what an AI app starts: a protected server. Shows a Mac notification for each blocked call.
+cmd_run() {
+  exec "$ORB" -m "$MACHINE" /usr/bin/env PACTGUARD_HOST=mac "PACTGUARD_HOST_WORKSPACE=$SHARED" \
+    /usr/local/bin/pactguard run "$@" 2> >(
+      while IFS= read -r line; do
+        printf '%s\n' "$line" >&2
+        case "$line" in
+          "[pactguard] BLOCKED "*) notify "PactGuard blocked a tool" "${line#\[pactguard\] BLOCKED }" ;;
+        esac
+      done)
+}
+
+mkdir -p "$SHARED"
+case "$PWD/" in "$SHARED"/*) ;; *) cd "$SHARED" || die "cannot open $SHARED" ;; esac
+
+case "${1:-}" in
+  run) shift; cmd_run "$@" ;;
+  install|uninstall) cmd_install "$@" ;;
+  dashboard) shift; cmd_dashboard "$@" ;;
+  update) curl -fsSL "$INSTALLER" | bash ;;
+  *) vmpg "$@" ;;
+esac

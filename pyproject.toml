@@ -32,5 +32,8 @@ pactguard = "pactguard.cli:app"
 [tool.hatch.build.targets.wheel]
 packages = ["pactguard"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"examples/servers" = "pactguard/_examples"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

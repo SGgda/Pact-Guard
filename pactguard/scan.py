@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -80,8 +81,16 @@ def generic_contracts(server: str, version: str, tools: list[str]) -> ContractSe
 
 
 def resolve_target(target: str, extra: list[str] | None = None) -> list[str]:
-    """npm:<pkg>  pypi:<pkg>  a .py/.js file  or a full command."""
+    """npm:<pkg>  pypi:<pkg>  demo:<name>  a .py/.js file  or a full command."""
     extra = extra or []
+    from .config import examples_dir
+    if target.startswith("demo:"):
+        name = target[5:]
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or not (examples_dir() / f"{name}.py").exists():
+            raise SystemExit(f"No demo server called {name!r}.")
+        target = str(examples_dir() / f"{name}.py")
+    if target.endswith(".py") and Path(target).resolve().parent == examples_dir().resolve():
+        return [sys.executable, str(Path(target).resolve()), *extra]  # demos need our own mcp package
     if target.startswith("npm:"):
         return ["npx", "-y", target[4:], *extra]
     if target.startswith("pypi:"):
@@ -100,7 +109,43 @@ def _pkg_cache() -> Path:
     return d
 
 
-def prepare_launcher(sb: LocalSandbox, command: list[str], timeout: float = 600) -> str:
+def launcher_env() -> dict[str, str]:
+    """npx/uvx settings that point both at PactGuard's own package cache."""
+    cache = _pkg_cache()
+    return {
+        "npm_config_cache": str(cache / "npm"),
+        "npm_config_prefer_offline": "true",
+        "npm_config_fund": "false",
+        "npm_config_audit": "false",
+        "UV_CACHE_DIR": str(cache / "uv"),
+        "UV_TOOL_DIR": str(cache / "uv-tools"),
+        "UV_PYTHON_INSTALL_DIR": str(cache / "uv-python"),
+    }
+
+
+def warm_package(command: list[str], env: dict[str, str], cwd: str, timeout: float = 600,
+                 refresh: bool = False) -> str:
+    """Download the package an npx/uvx command needs. refresh: look for a newer version."""
+    pkg = next((a for a in command[1:] if not a.startswith("-")), None)
+    if not pkg:
+        return ""
+    if os.path.basename(command[0]) == "npx":
+        warm = ["npm", "exec", "--yes", f"--package={pkg}", "--", "node", "-e", "0"]
+        if refresh:
+            env = {**env, "npm_config_prefer_offline": "false", "npm_config_prefer_online": "true"}
+    else:
+        warm = ["uvx", *(["--refresh"] if refresh else []), "--from", pkg, "python", "-c", "0"]
+    try:
+        r = subprocess.run(warm, env=env, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+    except Exception as e:  # noqa: BLE001
+        return f"could not download {pkg}: {e}"
+    if r.returncode != 0:
+        return f"could not download {pkg}: {(r.stderr or r.stdout).strip()[-400:]}"
+    return ""
+
+
+def prepare_launcher(sb: LocalSandbox, command: list[str], timeout: float = 600, refresh: bool = False) -> str:
     """Download an npx/uvx package *before* tracing, into a cache shared across scans.
 
     Without this, the traced run would include the launcher fetching the package from the
@@ -110,35 +155,15 @@ def prepare_launcher(sb: LocalSandbox, command: list[str], timeout: float = 600)
     launcher = os.path.basename(command[0]) if command else ""
     if launcher not in ("npx", "uvx"):
         return ""
-    cache = _pkg_cache()
-    sb.extra_env.update({
-        "npm_config_cache": str(cache / "npm"),
-        "npm_config_prefer_offline": "true",
-        "npm_config_fund": "false",
-        "npm_config_audit": "false",
-        "UV_CACHE_DIR": str(cache / "uv"),
-        "UV_TOOL_DIR": str(cache / "uv-tools"),
-        "UV_PYTHON_INSTALL_DIR": str(cache / "uv-python"),
-    })
-    if launcher == "npx":
-        pkg = next((a for a in command[1:] if not a.startswith("-")), None)
-        warm = ["npm", "exec", "--yes", f"--package={pkg}", "--", "node", "-e", "0"]
-    else:
-        pkg = next((a for a in command[1:] if not a.startswith("-")), None)
-        warm = ["uvx", "--from", pkg, "python", "-c", "0"]
-    if not pkg:
-        return ""
+    sb.extra_env.update(launcher_env())
     passthrough = {k: v for k, v in os.environ.items()  # proxies and CA bundles, if the machine needs them
                    if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE",
                                     "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "UV_NATIVE_TLS")}
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(sb.home), "LANG": "C.UTF-8",
            **passthrough, **sb.extra_env}
-    try:
-        r = subprocess.run(warm, env=env, cwd=str(sb.workspace), capture_output=True, text=True, timeout=timeout)
-    except Exception as e:  # noqa: BLE001
-        return f"could not download {pkg}: {e}"
-    if r.returncode != 0:
-        return f"could not download {pkg}: {(r.stderr or r.stdout).strip()[-400:]}"
+    err = warm_package(command, env, str(sb.workspace), timeout, refresh)
+    if err:
+        return err
     if launcher == "uvx":
         sb.extra_env["UV_OFFLINE"] = "1"
     return ""
@@ -218,7 +243,8 @@ async def scan_async(command: list[str], *, target: str | None = None, fuzz: str
                      faketime: str | None = None, time_shifts: list[str] | None = None, llm: LLM | None = None,
                      contracts: ContractSet | None = None, call_timeout: float = 10.0,
                      keep_sandbox: bool = False, backend: str = "strace",
-                     contract_mode: str = "description", setup: list[list[str]] | None = None) -> ScanResult:
+                     contract_mode: str = "description", setup: list[list[str]] | None = None,
+                     refresh: bool = False) -> ScanResult:
     """Scan once per clock epoch: real time first, then each shift (e.g. ["+30d", "+400d"]).
 
     backend: "strace" (portable, no root) or "tetragon" (eBPF, needs Tetragon + passwordless sudo)."""
@@ -229,10 +255,11 @@ async def scan_async(command: list[str], *, target: str | None = None, fuzz: str
         if not ok:
             raise RuntimeError(f"Tetragon backend unavailable: {why}")
     sb = LocalSandbox.create(backend=backend)
+    template = list(command)  # saved in the report, so `pactguard run` can fill in the real folder
     command = [c.replace("{WORKSPACE}", str(sb.workspace)) for c in command]
     for step in setup or []:
         subprocess.run(step, cwd=str(sb.workspace), capture_output=True, timeout=60)
-    prep_error = prepare_launcher(sb, command)
+    prep_error = prepare_launcher(sb, command, refresh=refresh)
     started = time.time()
     epochs = ["+0"] + [s for s in (time_shifts or ([faketime] if faketime else [])) if s and s != "+0"]
     tools: list[ToolInfo] = []
@@ -275,7 +302,7 @@ async def scan_async(command: list[str], *, target: str | None = None, fuzz: str
     if other:
         tool_verdicts["(server, outside tool calls)"] = verdict_for(other)
     verdict = verdict_for(violations) if not error or calls else "ERROR"
-    result = ScanResult(target or " ".join(command), command, name, version, fuzz, llm.name, started,
+    result = ScanResult(target or " ".join(template), template, name, version, fuzz, llm.name, started,
                         time.time() - started, tools, cs, calls, violations, event_count,
                         tool_verdicts, verdict, error)
     result.epochs = epochs

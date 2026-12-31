@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import os
-import shutil
-import sys
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from . import store
 from .scan import ScanResult, scan
@@ -49,7 +45,7 @@ def rescan(name: str, *, fuzz: str = "guided", time_shifts: list[str] | None = N
         raise SystemExit(f"No approved server named {name!r}. Approve one with `pactguard approve`.")
     # Behaviour is judged against the APPROVED contracts, not contracts re-derived from new text.
     result = scan(approval.command, target=approval.target, fuzz=fuzz, budget=budget,
-                  time_shifts=time_shifts, contracts=approval.contracts)
+                  time_shifts=time_shifts, contracts=approval.contracts, refresh=True)
     new_hashes = {t.name: store.tool_hash(t.name, t.description, t.input_schema) for t in result.tools}
     rr = RescanResult(name, approval.version, result.server_version, scan=result)
     for n, h in new_hashes.items():
@@ -63,41 +59,3 @@ def rescan(name: str, *, fuzz: str = "guided", time_shifts: list[str] | None = N
     rr.new_behaviour = [v for k, v in new.items() if k not in old]
     rr.gone_behaviour = [v for k, v in old.items() if k not in new]
     return rr
-
-
-# ------------------------------------------------------------------ client config install
-def client_config_path(client: str) -> Path | None:
-    home = Path.home()
-    if client == "claude-desktop":
-        mac = home / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
-        return mac if sys.platform == "darwin" else home / ".config" / "Claude" / "claude_desktop_config.json"
-    if client == "cursor":
-        return home / ".cursor" / "mcp.json"
-    return None
-
-
-def install_entry(name: str, workspace: str | None = None) -> dict:
-    exe = shutil.which("pactguard") or "pactguard"
-    args = ["run", "--name", name]
-    if workspace:
-        args += ["--workspace", workspace]
-    return {"command": exe, "args": args}
-
-
-def install(name: str, client: str, workspace: str | None = None) -> str:
-    approval = store.load_approval(name)
-    if approval is None:
-        raise SystemExit(f"No approved server named {name!r}.")
-    entry = install_entry(name, workspace)
-    if client == "claude-code":
-        return "claude mcp add " + name + " -- " + " ".join([entry["command"], *entry["args"]])
-    path = client_config_path(client)
-    if path is None:
-        raise SystemExit("client must be one of: claude-desktop, cursor, claude-code")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = json.loads(path.read_text()) if path.exists() and path.read_text().strip() else {}
-    if path.exists():
-        shutil.copy(path, path.with_suffix(".json.pactguard-backup"))
-    data.setdefault("mcpServers", {})[name] = entry
-    path.write_text(json.dumps(data, indent=2))
-    return str(path)

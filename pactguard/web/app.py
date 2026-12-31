@@ -14,20 +14,37 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import config, store
+from .. import config, connect as connect_mod, store
 
 STATIC = Path(__file__).parent / "static"
-EXAMPLES = Path(__file__).resolve().parents[2] / "examples" / "servers"
+EXAMPLES = config.examples_dir()
 REPORT_ID = re.compile(r"^[A-Za-z0-9_.-]+$")
-PACKAGE = re.compile(r"^(npm|pypi):[@A-Za-z0-9_./-]+$")
+PACKAGE = re.compile(r"^(npm|pypi):@?[A-Za-z0-9_.][@A-Za-z0-9_./-]*$")
+ARGUMENT = re.compile(r"^[A-Za-z0-9_@%+=:,./{}-]{1,300}$")
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "testserver"}
 
 app = FastAPI(title="PactGuard", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.middleware("http")
+async def only_this_computer(request: Request, call_next):
+    """The dashboard can change AI app settings, so other websites open in the browser must not
+    be able to reach it (DNS rebinding, cross-site requests)."""
+    name = request.headers.get("host", "").rsplit(":", 1)[0] if not request.headers.get("host", "").endswith("]") \
+        else request.headers["host"]
+    if name not in LOCAL_HOSTS:
+        return JSONResponse({"detail": "open the dashboard at http://localhost"}, 403)
+    origin = request.headers.get("origin")
+    if request.method != "GET" and origin and origin.split("://", 1)[-1] != request.headers.get("host"):
+        return JSONResponse({"detail": "request came from another website"}, 403)
+    return await call_next(request)
+
 
 JOBS: dict[str, dict] = {}
 _jobs_lock = threading.Lock()
@@ -102,11 +119,13 @@ def overview():
     for r in reports:  # newest first: keep the latest scan per server
         latest.setdefault(r["server"], r)
     approvals = store.list_approvals()
+    connected = connect_mod.connections()
     events = store.recent_events(200)
     return {
         "servers": list(latest.values()),
         "approved": [{"name": a.name, "server": a.server_name, "version": a.version, "tools": len(a.tool_hashes),
-                      "approved_at": a.approved_at, "target": a.target} for a in approvals],
+                      "approved_at": a.approved_at, "target": a.target, "report": Path(a.report_dir).name,
+                      "apps": connected.get(a.name, [])} for a in approvals],
         "counts": {
             "scans": len(reports),
             "failing": sum(1 for r in latest.values() if r["verdict"] == "FAIL"),
@@ -167,6 +186,7 @@ class ScanRequest(BaseModel):
     fuzz: str = "guided"
     backend: str = "strace"
     time_shift: str = ""
+    arguments: list[str] = []
 
 
 @app.post("/api/scans")
@@ -177,6 +197,8 @@ def start_scan(req: ScanRequest):
         raise HTTPException(400, "unknown backend")
     if req.time_shift and not re.match(r"^\+\d+[smhdy]?(,\+\d+[smhdy]?)*$", req.time_shift):
         raise HTTPException(400, "time shift must look like +30d or +30d,+400d")
+    if len(req.arguments) > 20 or not all(ARGUMENT.match(a) for a in req.arguments):
+        raise HTTPException(400, "arguments may only contain letters, digits and _@%+=:,./{}-")
     if PACKAGE.match(req.target):
         target = req.target
     else:
@@ -195,7 +217,7 @@ def start_scan(req: ScanRequest):
 
         try:
             shifts = [s for s in req.time_shift.split(",") if s] or None
-            r = scan(resolve_target(target), target=req.target, fuzz=req.fuzz, backend=req.backend,
+            r = scan(resolve_target(target, req.arguments), target=req.target, fuzz=req.fuzz, backend=req.backend,
                      time_shifts=shifts)
             with _jobs_lock:
                 JOBS[job].update(status="done", report=Path(r.report_dir).name, verdict=r.verdict, error=r.error)
@@ -232,7 +254,54 @@ def approve(req: ApproveRequest):
     return {"name": a.name, "version": a.version, "tools": len(a.tool_hashes)}
 
 
+# ------------------------------------------------------------------ AI apps
+class ConnectRequest(BaseModel):
+    name: str
+    client: str
+    workspace: str | None = None
+
+
+@app.get("/api/apps")
+def apps():
+    return {"apps": connect_mod.CLIENTS, "workspace": str(config.default_workspace()), "mac": connect_mod.on_mac()}
+
+
+@app.post("/api/connect")
+def connect_app(req: ConnectRequest):
+    try:
+        msg = connect_mod.connect(req.name, req.client, req.workspace)
+    except connect_mod.ConnectError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"message": msg, "command": msg if req.client == "claude-code" else ""}
+
+
+@app.post("/api/disconnect")
+def disconnect_app(req: ConnectRequest):
+    try:
+        return {"message": connect_mod.disconnect(req.name, req.client)}
+    except connect_mod.ConnectError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+def _replace_old_dashboard() -> None:
+    """A dashboard whose terminal was closed may still hold the port; stop it."""
+    import os
+    import signal
+
+    pid_file = config.home() / "dashboard.pid"
+    try:
+        pid = int(pid_file.read_text())
+        cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
+        if pid != os.getpid() and b"pactguard" in cmd and b"dashboard" in cmd:
+            os.kill(pid, signal.SIGTERM)
+            time.sleep(1)
+    except (OSError, ValueError):
+        pass
+    pid_file.write_text(str(os.getpid()))
+
+
 def serve(host: str = "127.0.0.1", port: int = 8765) -> None:
     import uvicorn
 
-    uvicorn.run(app, host=host, port=port, log_level="warning")
+    _replace_old_dashboard()
+    uvicorn.run(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=1)

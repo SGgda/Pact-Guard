@@ -67,6 +67,8 @@ class LocalSandbox:
             "HOME": str(self.home),
             "USER": "pguser",
             "LANG": "C.UTF-8",
+            # Some servers put the local time zone in their tool descriptions, which are pinned.
+            **({"TZ": os.environ["TZ"]} if os.environ.get("TZ") else {}),
             "TMPDIR": str(self.root / "tmp"),
             "NPM_CONFIG_UPDATE_NOTIFIER": "false",
             **self.honeytokens.env,

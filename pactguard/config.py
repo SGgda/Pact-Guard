@@ -22,3 +22,14 @@ def servers_dir() -> Path:
     d = home() / "servers"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def examples_dir() -> Path:
+    """Bundled demo servers: inside the package when installed, examples/servers in a checkout."""
+    packaged = Path(__file__).parent / "_examples"
+    return packaged if packaged.exists() else Path(__file__).resolve().parents[1] / "examples" / "servers"
+
+
+def default_workspace() -> Path:
+    """The one folder approved servers may use unless the user picks another."""
+    return Path(os.environ.get("PACTGUARD_HOST_WORKSPACE") or Path.home() / "PactGuard")

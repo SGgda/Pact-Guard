@@ -16,6 +16,16 @@ app = typer.Typer(add_completion=False, no_args_is_help=True,
 console = Console()
 
 
+@app.callback()
+def _setup() -> None:
+    """uv installs uvx in ~/.local/bin, which is not on PATH when an AI app starts PactGuard."""
+    import os
+
+    extra = os.path.expanduser("~/.local/bin")
+    if extra not in os.environ.get("PATH", "").split(os.pathsep):
+        os.environ["PATH"] = os.environ.get("PATH", "/usr/bin:/bin") + os.pathsep + extra
+
+
 @app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
 def scan(
     ctx: typer.Context,
@@ -82,7 +92,8 @@ def approve(
     p = store.save_approval(a)
     store.log_event(a.name, "", "approved", f"version {a.version}, {len(a.tool_hashes)} tools pinned")
     console.print(f"[green]Approved[/] {a.name} v{a.version}: {len(a.tool_hashes)} tools pinned → {p}")
-    console.print(f"Next: [bold]pactguard install {a.name} --client claude-desktop|cursor|claude-code[/]")
+    console.print(f"Next, add it to your AI app: [bold]pactguard install {a.name} --client claude-desktop[/] "
+                  "(or cursor, claude-code)")
 
 
 @app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
@@ -178,20 +189,67 @@ def status():
     console.print(ev)
 
 
+def _connect_action(fn, *args) -> None:
+    from .connect import ConnectError
+
+    try:
+        console.print(fn(*args), highlight=False, soft_wrap=True, markup=False)
+    except ConnectError as e:
+        console.print(f"[red]{e}[/]", highlight=False)
+        raise typer.Exit(1)
+
+
 @app.command()
 def install(
     name: str = typer.Argument(..., help="Approved server name"),
     client: str = typer.Option(..., help="claude-desktop | cursor | claude-code"),
-    workspace: Optional[str] = typer.Option(None, help="Folder the server may work in"),
+    workspace: Optional[str] = typer.Option(None, help="Folder the server may use (default: ~/PactGuard)"),
 ):
-    """Point an AI app's MCP config at `pactguard run` for an approved server (keeps a backup)."""
-    from .lifecycle import install as do_install
+    """Add an approved, protected server to an AI app (keeps a backup of the app's config)."""
+    from .connect import connect
 
-    out = do_install(name, client, workspace)
-    if client == "claude-code":
-        console.print(f"Run this to add it to Claude Code:\n[bold]{out}[/]")
-    else:
-        console.print(f"[green]Updated[/] {out} (backup saved next to it). Restart the app to load it.")
+    _connect_action(connect, name, client, workspace)
+
+
+@app.command()
+def uninstall(
+    name: str = typer.Argument(..., help="Server name"),
+    client: str = typer.Option(..., help="claude-desktop | cursor"),
+):
+    """Remove a server from an AI app."""
+    from .connect import disconnect
+
+    _connect_action(disconnect, name, client)
+
+
+@app.command("host-check", hidden=True)
+def host_check(name: str, client: str, workspace: str = typer.Argument("")):
+    """Used by the Mac command: is this server approved? Prints the folder it may use."""
+    from .connect import ConnectError, check, check_workspace
+
+    try:
+        check(name, client)
+        print(check_workspace(workspace or None))
+    except ConnectError as e:
+        print(e, file=sys.stderr)
+        raise typer.Exit(1)
+
+
+@app.command("host-done", hidden=True)
+def host_done(name: str, client: str, connected: bool = typer.Option(True, "--connected/--disconnected")):
+    """Used by the Mac command after it changed an app's config."""
+    from .connect import check, remember
+
+    check(name, client, need_approval=False)
+    remember(name, client, connected)
+
+
+@app.command("host-reply", hidden=True)
+def host_reply_cmd(rid: str, text: str):
+    """Used by the Mac command to answer a request from the dashboard."""
+    from .connect import host_reply
+
+    host_reply(rid, text)
 
 
 @app.command()
@@ -199,10 +257,12 @@ def dashboard(
     host: str = typer.Option("127.0.0.1", help="Address to listen on (keep 127.0.0.1 unless you know why)"),
     port: int = typer.Option(8765, help="Port"),
 ):
-    """Open the web dashboard: scan reports, approvals, live enforcement events."""
+    """Open the web dashboard: check servers, approve them, add them to your AI app, watch live."""
+    from .connect import bridge_active
     from .web.app import serve
 
-    console.print(f"PactGuard dashboard on [bold]http://{host}:{port}[/]  (Ctrl+C to stop)")
+    if not bridge_active():
+        console.print(f"PactGuard dashboard on [bold]http://localhost:{port}[/]  (Ctrl+C to stop)")
     serve(host, port)
 
 

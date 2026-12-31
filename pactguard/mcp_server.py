@@ -19,7 +19,7 @@ from mcp.server.mcpserver import MCPServer
 from . import __version__, config, store
 
 app = MCPServer("pactguard", version=__version__)
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "servers"
+EXAMPLES = config.examples_dir()
 PACKAGE = re.compile(r"^(npm|pypi):[@A-Za-z0-9_./-]+$")
 
 

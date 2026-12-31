@@ -20,6 +20,39 @@ list_pdfs       PASS
 Verdict: FAIL
 ```
 
+## Install and use
+
+**You need** a Mac with [OrbStack](https://orbstack.dev) (free for personal use, open it once), or Ubuntu/Debian.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/SGgda/pact-guard/main/install.sh | bash
+pactguard dashboard
+```
+
+In the dashboard:
+
+1. **Check a server:** enter its npm or PyPI name. PactGuard runs it with fake files and secrets.
+2. **Read the verdict.** A server that fails cannot be approved there.
+3. **Approve it**, then choose **Add to Claude Desktop** or **Add to Cursor**, and restart that app.
+4. Use the app as usual. The Live page shows every call; on a Mac you get a notification for each block.
+
+The same from a terminal: `pactguard scan npm:<name>`, `pactguard approve --name notes`,
+`pactguard install notes --client claude-desktop`. Update with `pactguard update` (Mac) or by running the installer again.
+
+**On a Mac**, PactGuard runs in its own isolated OrbStack machine (`pactguard-app`). Servers there see one
+Mac folder, `~/PactGuard`, and cannot run Mac commands. To remove everything: remove the servers from your
+apps, then `orb delete pactguard-app` and delete `~/.local/bin/pactguard` and `~/.local/share/pactguard`.
+
+**Limits**
+
+- An isolated machine lowers the risk of scanning an unknown server but is not made for analysing real malware.
+- Servers that need an API key are not supported on a Mac yet.
+- Servers cannot write to their own program folder, so one that saves data there needs a setting to save elsewhere.
+
+## Paper results
+
+The published experiment numbers come from commit `5322c5f`.
+
 ## Status
 
 | Milestone | What | State |
@@ -32,7 +65,7 @@ Verdict: FAIL
 | M6 | MalMCP-Bench and experiment runner | done |
 | M7 | Run experiments on the VM, write the paper | next |
 
-## Setup (Ubuntu 22.04/24.04, e.g. an OrbStack VM on a Mac)
+## Development setup (Ubuntu 22.04/24.04, e.g. an OrbStack VM on a Mac)
 
 ```bash
 sudo apt update && sudo apt install -y python3 python3-venv strace faketime git curl

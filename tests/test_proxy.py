@@ -102,3 +102,20 @@ def test_landlock_blocks_secret_and_quarantines(env):
     assert after[0] is True and "stopped" in after[1]
     events = store.recent_events(10, "reader")
     assert any(e["action"] == "quarantine" for e in events)
+
+
+def test_packaged_server_command_is_found_without_the_launcher(tmp_path, monkeypatch):
+    """npm layout: node_modules/<name>/package.json, started as `node <script>`, never through npx."""
+    import json
+    from pactguard.proxy import package
+
+    mods = tmp_path / "_npx/abc/node_modules"
+    pkg = mods / "@acme/notes-server"
+    (pkg / "dist").mkdir(parents=True)
+    (mods / ".bin").mkdir()
+    (pkg / "dist/index.js").write_text("#!/usr/bin/env node\n")
+    (pkg / "package.json").write_text(json.dumps({"bin": {"notes-server": "dist/index.js"}}))
+    monkeypatch.setattr(package, "_out", lambda *a: f"/usr/bin:{mods}/.bin")
+    p = package.resolve(["npx", "-y", "@acme/notes-server@1.2.0", "/ws"], {}, str(tmp_path))
+    assert p.command[1:] == [str(pkg / "dist/index.js"), "/ws"] and p.command[0].endswith("node")
+    assert p.folder == str(mods)

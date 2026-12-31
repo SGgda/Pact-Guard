@@ -27,6 +27,38 @@ function toast(msg) {
   document.body.append(t); setTimeout(() => t.remove(), 3200);
 }
 
+const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+/* ------------------------------------------------------------ add to an AI app */
+let appInfo = null;
+const getApps = async () => (appInfo = appInfo || await api("/api/apps"));
+
+function connectPanel(name, connected, info) {
+  const buttons = ["claude-desktop", "cursor"].map((id) => (connected.includes(id)
+    ? `<span class="connected">In ${esc(info.apps[id])} <button class="link" data-disconnect="${id}" data-name="${esc(name)}">Remove</button></span>`
+    : `<button data-connect="${id}" data-name="${esc(name)}">Add to ${esc(info.apps[id])}</button>`)).join("");
+  return `<div class="connect" data-panel="${esc(name)}">
+    <label class="folder">Folder this server may use<input type="text" data-folder value="${esc(info.workspace)}" spellcheck="false"></label>
+    <div class="connect-buttons">${buttons}<button class="secondary" data-connect="claude-code" data-name="${esc(name)}">Claude Code command</button></div>
+    <p class="connect-msg" role="status"></p></div>`;
+}
+
+function wireConnect(root, refresh) {
+  root.querySelectorAll("[data-connect],[data-disconnect]").forEach((b) => (b.onclick = async () => {
+    const panel = b.closest(".connect"), msg = panel.querySelector(".connect-msg");
+    const off = b.dataset.disconnect, client = off || b.dataset.connect;
+    b.disabled = true; msg.className = "connect-msg"; msg.textContent = client === "claude-code" ? "" : "Changing the app's settings…";
+    try {
+      const res = await post(off ? "/api/disconnect" : "/api/connect",
+        { name: b.dataset.name, client, workspace: panel.querySelector("[data-folder]").value.trim() || null });
+      if (res.command) {
+        msg.innerHTML = `Run this in a terminal: <code>${esc(res.command)}</code>`;
+        b.disabled = false;
+      } else await refresh(res.message);
+    } catch (e) { msg.className = "connect-msg error"; msg.textContent = e.message; b.disabled = false; }
+  }));
+}
+
 /* ------------------------------------------------------------ overview */
 async function overview() {
   const o = await api("/api/overview");
@@ -43,7 +75,12 @@ async function overview() {
       <li><b>${o.approved.length}</b> ${o.approved.length === 1 ? "server" : "servers"} approved</li>
       <li><b>${o.counts.blocked}</b> ${o.counts.blocked === 1 ? "call" : "calls"} blocked at runtime</li>
     </ul>
-    ${total === 0 ? `<div class="empty">Scan a demo server to see how PactGuard works. <a href="#/run">Run a scan</a></div>` : `
+    ${total === 0 ? `<ol class="guide">
+      <li><b>Check a server.</b> Give PactGuard the name of an MCP server. It runs the server with fake files and fake secrets and watches what it does.</li>
+      <li><b>Read the verdict.</b> PASS means every tool did only what its description says. FAIL shows what it did instead.</li>
+      <li><b>Approve it</b> and add it to Claude Desktop or Cursor with one click.</li>
+      <li><b>Use your AI app as usual.</b> PactGuard stops a tool that breaks its promise and tells you.</li>
+    </ol><p><a class="button" href="#/run">Check your first server</a></p>` : `
     <div class="ledger" role="table" aria-label="Latest scan of each server">
       <div class="ledger-row ledger-head" role="row"><span>Server</span><span>Verdict</span><span>Findings</span><span>Scanned</span></div>
       ${o.servers.map((s) => `
@@ -55,7 +92,7 @@ async function overview() {
         </a>`).join("")}
     </div>`}
     <h2>Latest enforcement events</h2>
-    ${eventsBlock(o.events, "No servers have run under enforcement yet. Approve a passing server, then start it with pactguard run.")}`;
+    ${eventsBlock(o.events, "No servers have run under enforcement yet. Approve a passing server and add it to your AI app.")}`;
 }
 
 /* ------------------------------------------------------------ reports */
@@ -63,7 +100,7 @@ async function scans() {
   const rs = await api("/api/reports");
   view.innerHTML = `<h1>Scan reports</h1>
     <p class="lead">Every scan compares what each tool promised with what it did in the traced sandbox.</p>
-    ${rs.length === 0 ? `<div class="empty">No scans yet. <a href="#/run">Run a scan</a></div>` : `
+    ${rs.length === 0 ? `<div class="empty">No scans yet. <a href="#/run">Check a server</a></div>` : `
     <div class="ledger">
       <div class="ledger-row ledger-head"><span>Server</span><span>Verdict</span><span>How it was tested</span><span>When</span></div>
       ${rs.map((r) => `
@@ -138,7 +175,7 @@ async function report(id) {
       <div><dt>Took</dt><dd>${d.duration_s}s</dd></div>
     </dl>
     ${d.error ? `<p class="error">${esc(d.error)}</p>` : ""}
-    ${canApprove ? `<p><button id="approve">Approve this server</button> <span class="muted small">Pins its tool definitions so <code>pactguard run</code> can enforce them.</span></p>` : ""}
+    ${canApprove ? `<p><button id="approve">Approve this server</button> <span class="muted small">Locks in what each tool may do. You can then add it to your AI app.</span></p><div id="connect-here"></div>` : `<p class="muted">PactGuard does not let you approve a server that failed. Do not add it to your AI app.</p>`}
     ${tools}
     ${outside.length ? `<article class="tool"><div class="tool-head"><h3>Outside any tool call</h3></div>
       <div class="pvb"><section class="promise"><h4>What it promises</h4><p class="muted">Nothing should happen when no tool is running.</p></section>
@@ -153,9 +190,16 @@ async function report(id) {
   if (btn) btn.onclick = async () => {
     btn.disabled = true;
     try {
-      const a = await api("/api/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ report: id }) });
-      toast(`Approved ${a.name}: ${a.tools} tools pinned`);
-      btn.textContent = "Approved";
+      const a = await post("/api/approve", { report: id });
+      const info = await getApps();
+      btn.parentElement.innerHTML = `<b class="clean">Approved.</b> Now add <b>${esc(a.name)}</b> to your AI app:`;
+      const box = document.getElementById("connect-here");
+      const draw = (apps, text) => {
+        box.innerHTML = connectPanel(a.name, apps, info);
+        if (text) box.querySelector(".connect-msg").textContent = text;
+        wireConnect(box, async (m) => draw((await api("/api/overview")).approved.find((x) => x.name === a.name).apps, m));
+      };
+      draw((await api("/api/overview")).approved.find((x) => x.name === a.name).apps);
     } catch (e) { toast(e.message); btn.disabled = false; }
   };
 }
@@ -163,13 +207,22 @@ async function report(id) {
 /* ------------------------------------------------------------ run a scan */
 async function run() {
   const ex = await api("/api/examples");
-  view.innerHTML = `<h1>Run a scan</h1>
-    <p class="lead">Pick a demo server. PactGuard writes a contract from each tool's description, runs the server in a sandbox with fake secrets, and reports anything the contract does not allow.</p>
-    <div class="run-controls">
+  view.innerHTML = `<h1>Check a server</h1>
+    <p class="lead">PactGuard reads what each tool says it does, runs the server with fake files and fake secrets, and reports anything it does beyond that.</p>
+    <form class="check" id="check">
+      <label>Where it comes from<select id="source"><option value="npm:">npm (npx)</option><option value="pypi:">PyPI (uvx)</option></select></label>
+      <label class="grow">Package name<input type="text" id="pkg" placeholder="@modelcontextprotocol/server-filesystem" autocapitalize="off" autocomplete="off" spellcheck="false" required></label>
+      <label class="grow">Arguments, if it needs any<input type="text" id="pkgargs" placeholder="{WORKSPACE}" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+      <button type="submit">Check</button>
+      <p class="hint">Copy the name from the server's install instructions. Where they ask for a folder, write <code>{WORKSPACE}</code>.</p>
+      <div class="job" id="job-check"></div>
+    </form>
+    <h2>Or try a demo server</h2>
+    <details class="advanced"><summary>Scan options</summary><div class="run-controls">
       <label>Tracing<select id="backend"><option value="strace">strace (portable)</option><option value="tetragon">eBPF (Tetragon)</option></select></label>
       <label>Inputs<select id="fuzz"><option value="guided">Contract-guided</option><option value="agent">Attacker agent</option><option value="schema">Schema only (baseline)</option><option value="random">Random (baseline)</option></select></label>
       <label>Move the clock forward<input type="text" id="shift" placeholder="e.g. +400d" size="10"></label>
-    </div>
+    </div></details>
     <div class="ledger">${ex.map((e) => `
       <div class="ledger-row example" style="grid-template-columns:minmax(0,1fr) auto">
         <div><span class="name">${esc(e.file)}</span> <span class="tag">${esc(e.kind)}</span>
@@ -179,18 +232,22 @@ async function run() {
         <button data-scan="${esc(e.file)}">Scan</button>
       </div>`).join("")}
     </div>`;
-  view.querySelectorAll("button[data-scan]").forEach((b) => (b.onclick = () => startScan(b)));
+  view.querySelectorAll("button[data-scan]").forEach((b) => (b.onclick = () => startScan(b, b.dataset.scan, document.getElementById(`job-${b.dataset.scan}`))));
+  document.getElementById("check").onsubmit = (ev) => {
+    ev.preventDefault();
+    const name = document.getElementById("pkg").value.trim().replace(/^(npx( -y)?|uvx)\s+/, "");
+    const args = document.getElementById("pkgargs").value.trim().split(/\s+/).filter(Boolean);
+    startScan(ev.target.querySelector("button"), document.getElementById("source").value + name, document.getElementById("job-check"), args);
+  };
 }
 
-async function startScan(btn) {
-  const file = btn.dataset.scan;
-  const out = document.getElementById(`job-${file}`);
-  const body = { target: file, backend: document.getElementById("backend").value, fuzz: document.getElementById("fuzz").value,
+async function startScan(btn, target, out, args = []) {
+  const body = { target, arguments: args, backend: document.getElementById("backend").value, fuzz: document.getElementById("fuzz").value,
                  time_shift: document.getElementById("shift").value.trim() };
   btn.disabled = true;
-  out.innerHTML = `<span class="spinner" aria-hidden="true"></span>Scanning with ${backendName(body.backend)}…`;
+  out.innerHTML = `<span class="spinner" aria-hidden="true"></span>${target.includes(":") ? "Downloading and checking it. This can take a minute or two…" : `Scanning with ${backendName(body.backend)}…`}`;
   try {
-    let job = await api("/api/scans", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    let job = await post("/api/scans", body);
     while (job.status === "running") {
       await new Promise((r) => setTimeout(r, 800));
       job = await api(`/api/scans/${job.id}`);
@@ -205,16 +262,20 @@ async function startScan(btn) {
 }
 
 /* ------------------------------------------------------------ approved servers */
-async function servers() {
-  const o = await api("/api/overview");
+async function servers(message, forName) {
+  const [o, info] = await Promise.all([api("/api/overview"), getApps()]);
   view.innerHTML = `<h1>Approved servers</h1>
-    <p class="lead">These servers passed a scan. <code>pactguard run</code> enforces their contracts and blocks any tool whose definition changes.</p>
-    ${o.approved.length === 0 ? `<div class="empty">No approved servers yet. Open a passing scan report and choose “Approve this server”.</div>` : `
-    <div class="ledger">
-      <div class="ledger-row ledger-head"><span>Name</span><span>Version</span><span>Started by the AI app as</span><span>Approved</span></div>
-      ${o.approved.map((a) => `<div class="ledger-row"><span class="name">${esc(a.name)}</span><span>v${esc(a.version)}</span>
-        <span class="sub mono">pactguard run --name ${esc(a.name)}</span><span class="sub">${when(a.approved_at)}</span></div>`).join("")}
+    <p class="lead">Add a server to your AI app from here. PactGuard then starts it, keeps it to its folder and its promises, and refuses any tool that changes.</p>
+    ${o.approved.length === 0 ? `<div class="empty">No approved servers yet. <a href="#/run">Check a server</a>, then choose “Approve this server” on its report.</div>` : `
+    <div class="ledger">${o.approved.map((a) => `<div class="server-row">
+      <div><span class="name">${esc(a.name)}</span> <span class="sub">${a.version !== "unknown" ? "v" + esc(a.version) + ", " : ""}${plural(a.tools, "tool")}, approved ${when(a.approved_at)}</span></div>
+      ${connectPanel(a.name, a.apps, info)}</div>`).join("")}
     </div>`}`;
+  view.querySelectorAll(".connect").forEach((p) => {
+    const name = p.dataset.panel;
+    if (message && name === forName) p.querySelector(".connect-msg").textContent = message;
+    wireConnect(p, (m) => servers(m, name));
+  });
 }
 
 /* ------------------------------------------------------------ live */
@@ -235,8 +296,8 @@ let stream = null;
 async function live() {
   const events = await api("/api/events?limit=100");
   view.innerHTML = `<h1>Live enforcement</h1>
-    <p class="lead">Every call an AI app makes through <code>pactguard run</code> appears here as it happens. Blocked calls never reach the AI.</p>
-    ${eventsBlock(events, "Waiting for servers started with pactguard run…")}`;
+    <p class="lead">Every tool your AI app uses through PactGuard appears here as it happens. The result of a blocked call never reaches the AI.</p>
+    ${eventsBlock(events, "Nothing yet. Use a protected server in your AI app and its calls appear here.")}`;
   stream = new EventSource("/api/events/stream");
   stream.onmessage = (m) => {
     const e = JSON.parse(m.data);
