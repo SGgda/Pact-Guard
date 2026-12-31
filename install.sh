@@ -70,6 +70,7 @@ install_mac() {
   fetch mac/edit_config.js "$HOME/.local/share/pactguard/edit_config.js"
   fetch mac/pactguard "$HOME/.local/bin/pactguard.new"
   chmod +x "$HOME/.local/bin/pactguard.new"
+  /bin/bash -n "$HOME/.local/bin/pactguard.new" || die "the downloaded command does not work with this Mac's bash."
   mv "$HOME/.local/bin/pactguard.new" "$HOME/.local/bin/pactguard"
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;

@@ -128,16 +128,21 @@ cmd_dashboard() {
     done
 }
 
+# Kept as a function: macOS's bash 3.2 cannot parse a `case` written inside >( ).
+watch_blocks() {
+  local line
+  while IFS= read -r line; do
+    printf '%s\n' "$line" >&2
+    case "$line" in
+      "[pactguard] BLOCKED "*) notify "PactGuard blocked a tool" "${line#*BLOCKED }" ;;
+    esac
+  done
+}
+
 # Runs what an AI app starts: a protected server. Shows a Mac notification for each blocked call.
 cmd_run() {
   exec "$ORB" -m "$MACHINE" /usr/bin/env PACTGUARD_HOST=mac "PACTGUARD_HOST_WORKSPACE=$SHARED" \
-    /usr/local/bin/pactguard run "$@" 2> >(
-      while IFS= read -r line; do
-        printf '%s\n' "$line" >&2
-        case "$line" in
-          "[pactguard] BLOCKED "*) notify "PactGuard blocked a tool" "${line#\[pactguard\] BLOCKED }" ;;
-        esac
-      done)
+    /usr/local/bin/pactguard run "$@" 2> >(watch_blocks)
 }
 
 mkdir -p "$SHARED"
