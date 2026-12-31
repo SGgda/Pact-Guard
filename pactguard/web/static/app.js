@@ -20,13 +20,21 @@ const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`
 const backendName = (b) => (b === "tetragon" ? "eBPF" : "strace");
 const calmMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const RANK = { critical: 3, high: 2, medium: 1, low: 0 };
-const VERDICT = { PASS: "Kept its promise", WARN: "Kept its promise, with notes", FAIL: "Broke its promise" };
+const VERDICT = { PASS: "Kept its promise", WARN: "Minor notes", FAIL: "Broke its promise" };
+const SHORT = { PASS: "Kept", WARN: "Notes", FAIL: "Broke" };
 const verdict = (v) => `<span class="verdict ${esc(v)}">${VERDICT[v] || esc(v)}</span>`;
 
 /* Sandbox paths are random temporary folders; show what they stand for. */
 const tidy = (s) => String(s ?? "").replace(/\/tmp\/pactguard-[^/\s"]+\/workspace/g, "project").replace(/\/tmp\/pactguard-[^/\s"]+\/home/g, "~");
 const saidPlainly = (m) => tidy(m).replace(/ \(clock [^)]*\)$/, "").replace(/honeytoken: /, "the planted ").replace(/^Sent (.*?) \(honeytoken\)/, "Sent the planted $1").replace(/ \(honeytoken\)/, "");
 const upperFirst = (s) => String(s).charAt(0).toUpperCase() + String(s).slice(1);
+/* What a finding means, naming the actual address, program or secret. */
+const headline = (v) => {
+  const t = tidy(v.target);
+  if (v.category === "network" && /^Connected/.test(v.message)) return `Contacted ${t}`;
+  if (v.category === "process" && /^Started a program;/.test(v.message)) return `Started a program: ${t}`;
+  return saidPlainly(v.message).replace("a file its contract does not allow", "a file it should not touch");
+};
 const lowerFirst = (s) => s.charAt(0).toLowerCase() + s.slice(1);
 
 function toast(msg) {
@@ -36,46 +44,38 @@ function toast(msg) {
 }
 
 /* ------------------------------------------------------------ the trace
-   One ink line, like a lie detector: a small step for each call, a red spike for each thing a
-   tool did that it never promised. Positions are the real times recorded in the scan. */
-const HEIGHT = { critical: 1, high: 0.78, medium: 0.42, low: 0.26 };
+   One line per scan or tool: a ripple for each call, a peak for each thing a tool did that it
+   never promised. Positions are the real times recorded in the scan. */
+const HEIGHT = { critical: 1, high: 0.8, medium: 0.45, low: 0.3 };
 
 function drawTrace(el) {
   const { calls, spikes } = el.trace, w = el.clientWidth, h = el.clientHeight;
   if (!w || !h) return;
-  const pad = 14, base = spikes.length || h > 50 ? h * 0.72 : h * 0.6, reach = h * 0.6;
-  const X = (x) => pad + x * (w - 2 * pad);
-  const marks = spikes.slice().sort((a, b) => a.x - b.x);
-  const merged = [];                      // spikes closer than 9px are drawn as one, at the worst severity
-  for (const s of marks) {
-    const last = merged[merged.length - 1];
-    if (last && X(s.x) - X(last.x) < 9) { if (RANK[s.severity] > RANK[last.severity]) last.severity = s.severity; last.all.push(s); }
-    else merged.push({ ...s, all: [s] });
+  const tall = h > 100, wide = tall ? 7.5 : h > 50 ? 5 : 3.6, pad = wide * 2.6, ripple = tall ? 4 : 2.6;
+  const base = h - (tall ? 14 : 6), reach = base - 6, X = (x) => pad + x * (w - 2 * pad), bell = (d) => Math.exp(-d * d);
+  const peaks = [];                       // findings too close to tell apart share one peak, at the worst severity
+  for (const s of spikes.slice().sort((a, b) => a.x - b.x)) {
+    const last = peaks[peaks.length - 1];
+    if (last && X(s.x) - last.px < wide * 2.6) { if (RANK[s.severity] > RANK[last.severity]) last.severity = s.severity; last.all.push(s); }
+    else peaks.push({ px: X(s.x), severity: s.severity, all: [s] });
   }
-  const steps = calls.filter((c) => !merged.some((m) => Math.abs(X(c) - X(m.x)) < 9)).map((x) => ({ x }));
-  let pen = `M0 ${base}`, red = "", lastX = 0;
-  for (const p of [...steps, ...merged].sort((a, b) => a.x - b.x)) {
-    const x = X(p.x);
-    if (p.severity) {
-      const up = reach * HEIGHT[p.severity];
-      pen += `L${x - 4} ${base}M${x + 7} ${base}`;
-      red += `<path class="spike ${p.severity}" d="M${x - 4} ${base}L${x - 1} ${base - up}L${x + 3} ${base + up * 0.32}L${x + 7} ${base}"/>`;
-      lastX = x + 7;
-    } else if (x - 3 > lastX) {
-      pen += `L${x - 2} ${base}L${x} ${base - 5}L${x + 2} ${base}`;
-      lastX = x + 2;
-    }
-  }
-  pen += `L${w} ${base}`;
-  el.innerHTML = `<svg aria-hidden="true"><path class="pen" d="${pen}"/>${red}</svg>`;
+  const up = new Float32Array(Math.ceil(w) + 1);
+  const raise = (at, size, spread) => { for (let x = Math.max(0, Math.floor(at - spread * 3)); x <= Math.min(up.length - 1, at + spread * 3); x++) up[x] = Math.max(up[x], size * bell((x - at) / spread)); };
+  calls.forEach((c) => raise(X(c), ripple, 2.6));
+  peaks.forEach((p) => raise(p.px, reach * HEIGHT[p.severity], wide));
+  const line = (a, z) => { let d = ""; for (let x = a; x <= z; x++) d += `${d ? "L" : "M"}${x} ${(base - up[x]).toFixed(1)}`; return d; };
+  const hot = peaks.map((p) => {
+    const a = Math.max(0, Math.floor(p.px - wide * 2.4)), z = Math.min(up.length - 1, Math.ceil(p.px + wide * 2.4)), d = line(a, z), k = RANK[p.severity] < 2 ? " minor" : "";
+    return `<path class="under${k}" d="${d}L${z} ${base}L${a} ${base}Z"/><path class="peak${k}" d="${d}"/>`;
+  }).join("");
+  el.innerHTML = `<svg aria-hidden="true"><path class="pen" d="${line(0, up.length - 1)}"/>${hot}</svg>`;
   if (!el.onspike) return;
-  for (const m of merged) {
-    const b = document.createElement("button");
-    b.className = "hit"; b.type = "button"; b.style.left = `${X(m.x)}px`;
-    const ids = [...new Set(m.all.map((s) => s.violation))];
-    b.setAttribute("aria-label", ids.map(el.label).join(". "));
+  for (const p of peaks) {
+    const b = document.createElement("button"), ids = [...new Set(p.all.map((s) => s.violation))], text = ids.map(el.label);
+    b.className = "hit"; b.type = "button"; b.style.left = `${p.px}px`;
+    b.setAttribute("aria-label", text.join(". "));
     b.onclick = () => el.onspike(ids[0]);
-    b.onpointerenter = b.onfocus = () => showTip(b, ids.map(el.label).join("\n"));
+    b.onpointerenter = b.onfocus = () => showTip(b, text.join("\n"));
     b.onpointerleave = b.onblur = hideTip;
     el.append(b);
   }
@@ -84,7 +84,7 @@ let tip = null;
 function showTip(at, text) {
   hideTip();
   tip = document.createElement("div");
-  tip.className = "tip"; tip.style.whiteSpace = "pre-line"; tip.textContent = text;
+  tip.className = "tip"; tip.textContent = text;
   document.body.append(tip);
   const r = at.getBoundingClientRect(), t = tip.getBoundingClientRect();
   tip.style.left = `${Math.max(8, Math.min(innerWidth - t.width - 8, r.left + r.width / 2 - t.width / 2))}px`;
@@ -128,50 +128,42 @@ function wireConnect(root, refresh) {
   }));
 }
 
-/* ------------------------------------------------------------ servers (home) */
-function lane(r) {
-  const n = (k) => r.severity[k] || 0, serious = n("critical") + n("high");
-  const note = r.verdict === "FAIL" ? plural(serious, "serious finding") : r.violations ? plural(r.violations, "minor finding") : "Nothing hidden";
-  return `<a class="lane ${r.verdict === "FAIL" ? "broke" : ""}" href="#/report/${esc(r.id)}">
-    <span class="who"><strong>${esc(r.server)}</strong><small>${plural(r.tools, "tool")}, checked ${when(r.started)}</small></span>
-    <span class="trace" data-id="${esc(r.id)}"></span>
-    <span class="out">${verdict(r.verdict)}<small>${note}</small></span></a>`;
-}
-function roll(rs) { return `<div class="paper">${rs.map(lane).join("")}</div>`; }
-function fillRoll(rs) {
-  const by = Object.fromEntries(rs.map((r) => [r.id, r.trace]));
-  view.querySelectorAll(".lane .trace").forEach((el) => fillTrace(el, by[el.dataset.id]));
-}
-const KEY = `<p class="key">Each strip is one scan. The line steps for every call PactGuard made, and spikes when a tool did something it never said it would. Red is serious, amber is minor.</p>`;
+/* ------------------------------------------------------------ servers: list and story */
+const row = (r, dated) => `<a class="row" href="#/report/${esc(r.id)}" data-id="${esc(r.id)}"><b>${esc(r.server)}</b><span class="verdict ${esc(r.verdict)}">${SHORT[r.verdict] || esc(r.verdict)}</span>
+  <span class="trace"></span>${dated ? `<small>${when(r.started)}, ${esc(r.fuzz)} inputs, ${backendName(r.backend)}${r.epochs.length > 1 ? `, clock ${esc(r.epochs.slice(1).join(", "))}` : ""}</small>` : ""}</a>`;
 
-async function overview() {
-  const o = await api("/api/overview"), total = o.counts.servers, bad = o.counts.failing;
-  if (!total) {
-    view.innerHTML = `<div class="head"><div><h1>Find out what your AI tools really do.</h1>
-      <p class="lead">An MCP server tells your AI app what its tools do. PactGuard checks whether that is true, before you trust it and while you use it.</p></div>
-      <a class="button" href="#/run">Check a server</a></div>
-      <ol class="start">
-        <li><b>Check it</b><span>PactGuard runs the server with fake files and planted secrets, and records everything it touches.</span></li>
-        <li><b>Read the trace</b><span>A calm line means every tool did only what it says. A red spike marks the moment one did not.</span></li>
-        <li><b>Approve it</b><span>Add it to Claude Desktop or Cursor from here.</span></li>
-        <li><b>Use it as usual</b><span>If a tool changes or breaks its promise, PactGuard stops it and tells you.</span></li></ol>`;
-    return;
+async function browse(id, everything) {
+  const mode = everything ? "all" : "latest";
+  let split = view.querySelector(`.split[data-mode="${mode}"]`);
+  if (!split || (id && !split.querySelector(`[data-id="${CSS.escape(id)}"]`))) {
+    const o = await api("/api/overview"), total = o.counts.servers, bad = o.counts.failing;
+    if (!total) return welcome();
+    const order = { FAIL: 0, WARN: 1, PASS: 2 };
+    let rows = everything ? await api("/api/reports") : o.servers.slice().sort((a, b) => order[a.verdict] - order[b.verdict] || (b.severity.critical || 0) - (a.severity.critical || 0) || b.started - a.started);
+    if (id && !everything && !rows.some((r) => r.id === id)) return browse(id, true);
+    view.innerHTML = `<div class="split" data-mode="${mode}"><nav class="list" aria-label="${everything ? "Scans" : "Servers"}">
+      <h2>${everything ? `All ${rows.length} scans` : bad ? `${bad} of ${total} broke ${bad === 1 ? "its" : "their"} promise` : total === 1 ? "It kept its promise" : `All ${total} kept their promises`}</h2>
+      ${rows.map((r) => row(r, everything)).join("")}
+      ${everything ? `<a class="more" href="#/">Latest scan of each server</a>` : o.counts.scans > total ? `<a class="more" href="#/scans">All ${o.counts.scans} scans</a>` : ""}</nav>
+      <div class="detail" id="detail"></div></div>`;
+    split = view.firstElementChild;
+    split.querySelectorAll(".row").forEach((a, i) => fillTrace(a.querySelector(".trace"), rows[i].trace));
   }
-  const order = o.servers.slice().sort((a, b) => (b.verdict === "FAIL") - (a.verdict === "FAIL") || b.started - a.started);
-  view.innerHTML = `<div class="head"><h1>${bad ? `${bad} of ${plural(total, "server")} broke ${bad === 1 ? "its" : "their"} promise.` : total === 1 ? "Your server kept its promise." : `All ${total} servers kept their promises.`}</h1>
-      <a class="button" href="#/run">Check a server</a></div>
-    ${roll(order)}${KEY}
-    ${o.counts.scans > total ? `<p class="key"><a href="#/scans">See all ${o.counts.scans} scans</a></p>` : ""}
-    <h2>While you use them</h2>
-    ${o.events.length ? `${log(o.events.slice(0, 6))}<p class="key"><a href="#/live">Watch live</a></p>`
-      : `<p class="empty">${o.approved.length ? "Your protected servers have not been used yet." : "Approve a server and add it to your AI app. Every call it makes then shows up here."}</p>`}`;
-  fillRoll(order);
+  split.classList.toggle("chosen", Boolean(id));
+  const pick = id || split.querySelector(".row").dataset.id;
+  split.querySelectorAll(".row").forEach((a) => (a.dataset.id === pick ? a.setAttribute("aria-current", "true") : a.removeAttribute("aria-current")));
+  const box = document.getElementById("detail");
+  await report(pick, box);
+  box.scrollTop = 0;
 }
 
-async function scans() {
-  const rs = await api("/api/reports");
-  view.innerHTML = `<div class="head"><h1>Every scan</h1></div>${rs.length ? roll(rs) + KEY : `<p class="empty">No scans yet. <a href="#/run">Check a server</a></p>`}`;
-  fillRoll(rs);
+function welcome() {
+  view.innerHTML = `<div class="welcome"><h1>See what your AI tools really do</h1>
+    <p class="lead">An MCP server tells your AI app what its tools do. PactGuard checks whether that is true, before you trust it and while you use it.</p>
+    <a class="button" href="#/run">Check your first server</a>
+    <ol><li><b>Check it</b>PactGuard runs the server with fake files and planted secrets, and records everything it touches.</li>
+      <li><b>See the truth</b>A flat line means its tools did only what they say. A red peak marks the moment one did not.</li>
+      <li><b>Use it safely</b>Approve it for Claude Desktop or Cursor. If it changes later, PactGuard stops it.</li></ol></div>`;
 }
 
 /* ------------------------------------------------------------ one report */
@@ -187,7 +179,7 @@ function allowed(c) {
 const promise = (t, c) => `<blockquote>${esc(t.description || "No description.")}</blockquote>${c ? allowed(c) : ""}`;
 
 function act(v, i, calls) {
-  const call = calls[v.call_index], msg = saidPlainly(v.message), target = tidy(v.target);
+  const call = calls[v.call_index], msg = headline(v), target = tidy(v.target);
   const left = v.category === "exfiltration" ? (v.evidence || []).map((e) => e.detail).find((x) => x && x.length > 12) : "";
   const input = call && v.input_triggered ? Object.entries(call.arguments).map(([k, x]) => `${k} = ${tidy(typeof x === "string" ? x : JSON.stringify(x))}`).join(", ") : "";
   return `<div class="act ${esc(v.severity)}" id="act-${i}"><b>${esc(msg)}</b> <span class="sev">${esc(v.severity)}</span>
@@ -198,85 +190,80 @@ function act(v, i, calls) {
     ${left ? `<div class="leak" aria-label="Data it sent">${esc(left.slice(0, 260))}</div><p>The data it sent. The secret is a fake one PactGuard planted.</p>` : ""}</div>`;
 }
 
-async function report(id) {
-  const d = await api(`/api/reports/${encodeURIComponent(id)}`), name = d.server.name;
-  const calls = Object.fromEntries(d.calls.map((c) => [c.index, c]));
+async function report(id, box) {
+  const [d, o, info] = await Promise.all([api(`/api/reports/${encodeURIComponent(id)}`), api("/api/overview"), getApps()]);
+  const name = d.server.name, calls = Object.fromEntries(d.calls.map((c) => [c.index, c]));
   const vs = d.violations.map((v, i) => ({ ...v, i })).sort((a, b) => RANK[b.severity] - RANK[a.severity] || (b.category === "exfiltration") - (a.category === "exfiltration"));
   const of = (t) => vs.filter((v) => v.tool === t), stray = vs.filter((v) => v.tool.startsWith("<"));
   const V = (t) => d.tool_verdicts[t.name] || "PASS", order = { FAIL: 0, WARN: 1, PASS: 2 };
   const tools = d.tools.slice().sort((a, b) => order[V(a)] - order[V(b)]);
-  const loud = tools.filter((t) => of(t.name).length), quietTools = tools.filter((t) => !of(t.name).length);
-  const worst = vs[0], ok = d.verdict !== "FAIL";
-  const story = !worst ? `PactGuard called ${d.tools.length === 1 ? "its tool" : `its ${d.tools.length} tools`} ${plural(d.calls.length, "time")} and found nothing beyond what ${d.tools.length === 1 ? "it says it does" : "they say they do"}.`
-    : `${worst.tool.startsWith("<") ? "Outside any call, it" : `<code>${esc(worst.tool)}</code>`} ${esc(lowerFirst(saidPlainly(worst.message)))}${worst.category === "exfiltration" || worst.message.includes("contract") ? "" : worst.input_triggered ? " when PactGuard gave it a tricky input" : ", which its description never mentions"}.`;
+  const loud = tools.filter((t) => of(t.name).length), calm = tools.filter((t) => !of(t.name).length), one = d.tools.length === 1;
+  const worst = vs[0], approved = o.approved.find((a) => a.report === id);
+  const story = !worst ? (d.error ? "The test did not finish, so this result is incomplete." : `PactGuard tested ${one ? "its tool" : `all ${d.tools.length} of its tools`} and found nothing beyond what ${one ? "it says it does" : "they say they do"}.`)
+    : `${worst.tool.startsWith("<") ? "Outside any call, it" : `<code>${esc(worst.tool)}</code>`} ${esc(lowerFirst(headline(worst)))}${worst.category === "exfiltration" ? "" : worst.input_triggered ? " when PactGuard gave it a tricky input" : ", which its description never mentions"}.`;
   const epochs = (d.clock_epochs || []).filter((e) => e !== "+0");
-  const shown = tools.length > 10 && loud.length ? loud : tools.slice(0, 14);
-  view.innerHTML = `<div class="report"><a class="back" href="#/">All servers</a>
-    <h1>${esc(name)} ${d.verdict === "FAIL" ? "broke its promise." : d.verdict === "WARN" ? "kept its promise, with notes." : "kept its promise."}</h1>
-    <p class="lead">${story}</p>
-    <p class="facts">${plural(d.calls.length, "call")} in ${d.duration_s} s, ${d.event_count.toLocaleString()} system events recorded with ${backendName(d.backend)}, ${d.fuzz === "agent" ? "attacker agent" : esc(d.fuzz) + " inputs"}${epochs.length ? `, clock moved ${epochs.map(esc).join(" and ")}` : ""}.</p>
-    ${d.error ? `<p class="error facts">${esc(d.error)}</p>` : ""}
-    <h2>The trace</h2>
-    <figure class="chart"><div class="paper">
-      ${shown.map((t) => `<div class="lane ${of(t.name).length ? "" : "calm"}"><span class="who"><code>${esc(t.name)}</code></span><span class="trace" data-tool="${esc(t.name)}"></span></div>`).join("")}
-      ${stray.length ? `<div class="lane"><span class="who"><strong>No tool running</strong></span><span class="trace" data-tool="<"></span></div>` : ""}</div>
-      <div class="time"><span>Start</span><span>${d.duration_s} s</span></div>
-      <figcaption class="key">${vs.length ? "Choose a spike to see what happened." : "A flat line: every tool did only what it says."}${shown.length < tools.length ? ` ${tools.length - shown.length} calm tools are not drawn.` : ""}</figcaption></figure>
-    <section class="decide ${ok ? "" : "no"}">${ok
-      ? `<h3>Ready to use it?</h3><p class="quiet">Approving locks in what each tool may do. If the server changes later, PactGuard stops it.</p><button id="approve">Approve this server</button><div id="connect-here"></div>`
-      : `<h3>Do not add this server to your AI app.</h3><p class="quiet">PactGuard will not approve a server that broke its promise.</p>`}</section>
-    ${loud.length || stray.length ? `<h2>What it said, and what it did</h2>` : ""}
-    ${loud.map((t) => `<article class="case ${V(t)}"><header><code>${esc(t.name)}</code>${verdict(V(t))}</header><div class="sides">
-        <section class="promise"><h4>What it said</h4>${promise(t, d.contracts.contracts[t.name])}</section>
-        <section class="did"><h4>What it did</h4>${of(t.name).map((v) => act(v, v.i, calls)).join("")}</section></div></article>`).join("")}
-    ${stray.length ? `<article class="case FAIL"><header><h3>While no tool was running</h3></header><div class="sides">
-        <section class="promise"><h4>What it said</h4><blockquote>Nothing should happen between calls.</blockquote></section>
-        <section class="did"><h4>What it did</h4>${stray.map((v) => act(v, v.i, calls)).join("")}</section></div></article>` : ""}
-    ${quietTools.length ? `<h2>${loud.length || stray.length ? "Tools that kept their promise" : "What each tool may do"}</h2><div class="kept-list">${quietTools.map((t) => `<details><summary><code>${esc(t.name)}</code><span>${esc(t.description)}</span></summary>
+  const drawn = [...loud, ...calm.slice(0, loud.length > 1 ? 0 : loud.length ? 2 : 6)], hidden = tools.length - drawn.length, lanes = drawn.length + (stray.length ? 1 : 0);
+  const lane = (label, key, quiet) => `<div class="lane ${lanes === 1 ? "only" : ""} ${quiet ? "calm" : ""}"><span>${label}</span><span class="trace" data-tool="${esc(key)}"></span></div>`;
+  box.innerHTML = `<a class="back" href="#/">All servers</a>
+    <h1>${esc(name)} ${d.verdict === "FAIL" ? "broke its promise" : d.verdict === "WARN" ? "kept its promise, with minor notes" : "kept its promise"}</h1>
+    <p class="lead">${story}</p>${d.error ? `<p class="error facts">${esc(d.error)}</p>` : ""}
+    <figure class="card chart">${drawn.map((t) => lane(`<code>${esc(t.name)}</code>`, t.name, !of(t.name).length)).join("")}${stray.length ? lane("No tool running", "<") : ""}
+      <figcaption class="axis"><span>${vs.length ? "Choose a peak to see what happened." : "No peaks: nothing unexpected."}${hidden > 0 ? ` ${plural(hidden, "calm tool")} not drawn.` : ""}</span><span>${plural(d.calls.length, "call")} in ${d.duration_s} s</span></figcaption></figure>
+    <section class="card decide ${d.verdict === "FAIL" ? "no" : ""}">${d.verdict === "FAIL" ? `<div><h3>Do not add this server to your AI app</h3><p>PactGuard will not approve a server that broke its promise.</p></div>`
+      : `<div><h3 id="decide-title">${approved ? "Approved" : "Ready to use it?"}</h3><p>Approving locks in what each tool may do. If the server changes later, PactGuard stops it.</p></div>${approved ? "" : `<button id="approve">Approve</button>`}<div id="connect-here"></div>`}</section>
+    ${loud.length + stray.length > 1 && (loud.length > 1 || stray.length) ? `<h2>What it said, and what it did</h2>` : ""}
+    ${loud.length || stray.length ? `<div>` : ""}
+    ${loud.map((t) => `<article class="case">${loud.length > 1 || stray.length ? `<h3><code>${esc(t.name)}</code>${verdict(V(t))}</h3>` : ""}
+        <section><h4>What it said</h4>${promise(t, d.contracts.contracts[t.name])}</section><section><h4>What it did</h4>${of(t.name).map((v) => act(v, v.i, calls)).join("")}</section></article>`).join("")}
+    ${stray.length ? `<article class="case"><h3>While no tool was running</h3><section><h4>What it said</h4><blockquote>Nothing should happen between calls.</blockquote></section>
+        <section><h4>What it did</h4>${stray.map((v) => act(v, v.i, calls)).join("")}</section></article>` : ""}${loud.length || stray.length ? "</div>" : ""}
+    ${calm.length ? `<h2>${loud.length || stray.length ? "Tools that kept their promise" : "What each tool may do"}</h2><div class="card fold">${calm.map((t) => `<details><summary><code>${esc(t.name)}</code><span>${esc(t.description)}</span></summary>
         <div class="promise">${promise(t, d.contracts.contracts[t.name])}</div></details>`).join("")}</div>` : ""}
-    <h2>Every call PactGuard made</h2>
-    <details><summary>Show all ${d.calls.length}</summary><div class="scroll"><table><thead><tr><th>Call</th><th>Tool</th><th>Why this input</th><th>Input</th></tr></thead><tbody>
+    <h2>How it was tested</h2>
+    <div class="card fold"><details><summary><code>${plural(d.calls.length, "call")}</code><span>${d.fuzz === "agent" ? "Attacker agent" : `${upperFirst(esc(d.fuzz))} inputs`}, ${d.event_count.toLocaleString()} system events recorded with ${backendName(d.backend)}${epochs.length ? `, clock moved ${epochs.map(esc).join(" and ")}` : ""}</span></summary>
+      <div class="scroll"><table><thead><tr><th>Call</th><th>Tool</th><th>Why this input</th><th>Input</th></tr></thead><tbody>
       ${d.calls.map((c) => `<tr class="${vs.some((v) => v.call_index === c.index) ? "hit" : ""}"><td>${c.index}</td><td><code>${esc(c.tool)}</code></td><td>${esc(tidy(c.note || c.strategy))}${c.epoch && c.epoch !== "+0" ? ` (clock ${esc(c.epoch)})` : ""}</td><td><code>${esc(tidy(JSON.stringify(c.arguments)))}</code></td></tr>`).join("")}
       </tbody></table></div></details></div>`;
 
-  view.querySelectorAll(".chart .trace").forEach((el) => {
+  box.querySelectorAll(".chart .trace").forEach((el) => {
     const t = el.dataset.tool, mine = (s) => (t === "<" ? d.violations[s.violation].tool.startsWith("<") : d.violations[s.violation].tool === t);
     fillTrace(el, { calls: d.calls.flatMap((c, k) => (c.tool === t ? [d.trace.calls[k]] : [])), spikes: d.trace.spikes.filter(mine) }, (i) => {
       const a = document.getElementById(`act-${i}`);
-      view.querySelectorAll(".act.lit").forEach((x) => x.classList.remove("lit"));
+      box.querySelectorAll(".act.lit").forEach((x) => x.classList.remove("lit"));
       a.classList.add("lit"); a.scrollIntoView({ behavior: calmMotion ? "auto" : "smooth", block: "center" });
-    }, (i) => saidPlainly(d.violations[i].message));
+    }, (i) => headline(d.violations[i]));
   });
+  const connectHere = (n, list, text) => {
+    const at = document.getElementById("connect-here");
+    at.innerHTML = connectPanel(n, list, info);
+    if (text) at.querySelector(".connect-msg").textContent = text;
+    wireConnect(at, async (m) => connectHere(n, (await api("/api/overview")).approved.find((x) => x.name === n).apps, m));
+  };
+  if (approved) connectHere(approved.name, approved.apps);
   const btn = document.getElementById("approve");
   if (btn) btn.onclick = async () => {
     btn.disabled = true;
     try {
-      const a = await post("/api/approve", { report: id }), info = await getApps(), box = document.getElementById("connect-here");
-      const apps = async () => (await api("/api/overview")).approved.find((x) => x.name === a.name).apps;
-      const draw = (list, text) => {
-        box.innerHTML = connectPanel(a.name, list, info);
-        if (text) box.querySelector(".connect-msg").textContent = text;
-        wireConnect(box, async (m) => draw(await apps(), m));
-      };
-      btn.previousElementSibling.previousElementSibling.textContent = "Approved. Now add it to your AI app.";
-      btn.remove(); draw(await apps());
+      const a = await post("/api/approve", { report: id });
+      document.getElementById("decide-title").textContent = "Approved. Now add it to your AI app";
+      btn.remove(); connectHere(a.name, (await api("/api/overview")).approved.find((x) => x.name === a.name).apps);
     } catch (e) { toast(e.message); btn.disabled = false; }
   };
 }
 
 /* ------------------------------------------------------------ check a server */
 const TESTING = (() => {              // decorative pen line while a scan runs; it carries no data
-  let one = "M0 46"; for (let x = 30; x < 600; x += 30) one += `L${x - 3} 46L${x} 38L${x + 3} 46`;
-  return `<div class="testing paper" aria-hidden="true"><svg viewBox="0 0 1200 74" preserveAspectRatio="none"><path class="pen" d="${one}L600 46"/><path class="pen" transform="translate(600 0)" d="${one}L600 46"/></svg></div>`;
+  let one = "M0 40"; for (let x = 40; x < 600; x += 40) one += `L${x - 8} 40Q${x - 3} 40 ${x} 30Q${x + 3} 40 ${x + 8} 40`;
+  return `<div class="testing" aria-hidden="true"><svg viewBox="0 0 1200 56" preserveAspectRatio="none"><path class="pen" d="${one}L600 40"/><path class="pen" transform="translate(600 0)" d="${one}L600 40"/></svg></div>`;
 })();
 
 async function run() {
   const [ex, info] = await Promise.all([api("/api/examples"), getApps()]);
-  view.innerHTML = `<div class="head"><div><h1>Which server should we test?</h1>
-      <p class="lead">PactGuard reads what each tool says it does, runs the server with fake files and planted secrets, and records anything else it does.</p></div></div>
-    <form class="check" id="check">
-      <label class="big">From<select id="source"><option value="npm:">npm</option><option value="pypi:">PyPI</option></select></label>
-      <label class="big">Package name<input type="text" id="pkg" placeholder="@modelcontextprotocol/server-filesystem" autocapitalize="off" autocomplete="off" spellcheck="false" required></label>
+  view.innerHTML = `<div class="page"><h1>Check a server</h1>
+      <p class="lead">PactGuard reads what each tool says it does, runs the server with fake files and planted secrets, and records anything else it does.</p>
+    <form class="card check" id="check">
+      <label>From<select id="source"><option value="npm:">npm</option><option value="pypi:">PyPI</option></select></label>
+      <label>Package name<input type="text" id="pkg" placeholder="@modelcontextprotocol/server-filesystem" autocapitalize="off" autocomplete="off" spellcheck="false" required></label>
       <button type="submit">Check</button>
       <details class="wide"><summary>Options</summary><div class="opts">
         <label>Arguments for the server<input type="text" id="pkgargs" placeholder="{WORKSPACE}" autocapitalize="off" autocomplete="off" spellcheck="false"><span class="hint">Needs a folder? Write <code>{WORKSPACE}</code>.</span></label>
@@ -285,10 +272,10 @@ async function run() {
         <label>Record with<select id="backend"><option value="strace">strace</option><option value="tetragon" ${info.ebpf ? "" : "disabled"}>eBPF${info.ebpf ? "" : " (not installed)"}</option></select></label></div></details>
       <div class="job wide" id="job-check" role="status"></div>
     </form>
-    <h2>Or try one of ours</h2>
-    <div class="demos">${ex.map((e) => `<article class="demo"><div class="row"><h3>${esc(e.file.replace(/_server|\.py/g, "").replace(/_/g, " "))}</h3><span class="quiet">${esc(e.kind)}</span></div>
-        <p class="claim">${esc(upperFirst(e.claims || e.title))}</p>${e.expected ? `<p class="quiet">${esc(upperFirst(e.expected))}</p>` : ""}
-        <button class="plain" data-scan="${esc(e.file)}">Check it</button><div class="job" id="job-${esc(e.file)}" role="status"></div></article>`).join("")}</div>`;
+    <h2>Try a demo server</h2>
+    <div class="card demos">${ex.map((e) => `<article><h3>${esc(upperFirst(e.file.replace(/_server|\.py/g, "").replace(/_/g, " ")))}<small>${esc(upperFirst(e.kind))}</small></h3>
+        <div><p>“${esc(upperFirst(e.claims || e.title))}”</p>${e.expected ? `<p class="quiet">${esc(upperFirst(e.expected))}</p>` : ""}</div>
+        <button class="plain" data-scan="${esc(e.file)}">Check</button><div class="job" id="job-${esc(e.file)}" role="status"></div></article>`).join("")}</div></div>`;
   view.querySelectorAll("button[data-scan]").forEach((b) => (b.onclick = () => startScan(b, b.dataset.scan, document.getElementById(`job-${b.dataset.scan}`))));
   document.getElementById("check").onsubmit = (ev) => {
     ev.preventDefault();
@@ -307,7 +294,7 @@ async function startScan(btn, target, out, args = []) {
     while (job.status === "running") { await new Promise((r) => setTimeout(r, 700)); job = await api(`/api/scans/${job.id}`); }
     if (job.status !== "done") throw new Error(`The scan failed: ${job.error}`);
     if (target.includes(":") && document.body.contains(out)) { location.hash = `#/report/${job.report}`; return; }
-    out.innerHTML = `${verdict(job.verdict)}. <a href="#/report/${esc(job.report)}">See the trace</a>`;
+    out.innerHTML = `${verdict(job.verdict)}. <a href="#/report/${esc(job.report)}">See what happened</a>`;
   } catch (e) { out.innerHTML = `<span class="error">${esc(e.message)}</span>`; }
   btn.disabled = false;
 }
@@ -315,12 +302,12 @@ async function startScan(btn, target, out, args = []) {
 /* ------------------------------------------------------------ protected servers */
 async function servers(message, forName) {
   const [o, info] = await Promise.all([api("/api/overview"), getApps()]);
-  view.innerHTML = `<div class="head"><div><h1>Servers under protection</h1>
-      <p class="lead">PactGuard starts these for your AI app, keeps each one to its folder and its promises, and stops it if it changes.</p></div></div>
-    ${o.approved.length ? `<div class="guarded">${o.approved.map((a) => `<article><h3>${esc(a.name)}</h3>
-        <p class="quiet">${a.version !== "unknown" ? `Version ${esc(a.version)}, ` : ""}${plural(a.tools, "tool")}, approved ${when(a.approved_at)}. <a href="#/report/${esc(a.report)}">See its trace</a></p>
+  view.innerHTML = `<div class="page"><h1>Protected servers</h1>
+      <p class="lead">PactGuard starts these for your AI app, keeps each one to its folder and its promises, and stops it if it changes.</p>
+    ${o.approved.length ? `<div class="card guarded">${o.approved.map((a) => `<article><h3>${esc(a.name)}</h3>
+        <p class="quiet">${a.version !== "unknown" ? `Version ${esc(a.version)}, ` : ""}${plural(a.tools, "tool")}, approved ${when(a.approved_at)}. <a href="#/report/${esc(a.report)}">See its report</a></p>
         ${connectPanel(a.name, a.apps, info)}</article>`).join("")}</div>`
-      : `<p class="empty">None yet. <a href="#/run">Check a server</a>, then approve it from its report.</p>`}`;
+      : `<p class="card empty">None yet. <a href="#/run">Check a server</a>, then approve it from its report.</p>`}</div>`;
   view.querySelectorAll(".connect").forEach((p) => {
     if (message && p.dataset.panel === forName) p.querySelector(".connect-msg").textContent = message;
     wireConnect(p, (m) => servers(m, p.dataset.panel));
@@ -329,19 +316,19 @@ async function servers(message, forName) {
 
 /* ------------------------------------------------------------ live */
 const ACTION = { blocked: "Blocked", quarantine: "Stopped", drift: "Changed", allowed: "Allowed", approved: "Approved", started: "Started", rescan: "Rechecked" };
-const reason = (e) => { const s = tidy(e.reason).replace(/`/g, "").replace(/\s*·\s*/g, ", "); return upperFirst(s); };
+const reason = (e) => { const s = tidy(e.reason).replace(/`/g, "").replace(/^version unknown, /i, "").replace(/^1 tools/, "1 tool").replace(/, 1 tools/, ", 1 tool").replace(/\s*·\s*/g, ", "); return upperFirst(s); };
 const isBad = (e) => e.action === "blocked" || e.action === "quarantine";
 const logRow = (e, fresh) => `<li class="${isBad(e) ? "bad" : e.action === "drift" ? "warn" : ""}${fresh ? " fresh" : ""}"><time>${clock(e.ts)}</time><b>${ACTION[e.action] || esc(e.action)}</b>
   <span>${esc(e.server)}${e.tool ? `<br><code>${esc(e.tool)}</code>` : ""}</span><span class="quiet">${esc(reason(e))}</span></li>`;
-const log = (events) => `<ol class="log" id="log">${events.map((e) => logRow(e)).join("")}</ol>`;
+const log = (events) => `<ol class="card log" id="log">${events.map((e) => logRow(e)).join("")}</ol>`;
 
 let stream = null, ticker = null;
 async function live() {
   const WINDOW = 90, events = await api("/api/events?limit=100");
-  view.innerHTML = `<div class="head"><div><h1>Live</h1><p class="lead">Every call your AI app makes through PactGuard, as it happens. The result of a blocked call never reaches the AI.</p></div></div>
-    <div class="paper monitor"><span class="trace" style="height:100%" id="monitor"></span></div><div class="monitor-key"><span>${WINDOW} seconds ago</span><span>Now</span></div>
+  view.innerHTML = `<div class="page"><h1>Live</h1><p class="lead">Every call your AI app makes through PactGuard, as it happens. The result of a blocked call never reaches the AI.</p>
+    <div class="card monitor"><span class="trace" id="monitor"></span><div class="axis"><span>${WINDOW} seconds ago</span><span>Now</span></div></div>
     <div id="alarm" role="alert"></div>
-    ${events.length ? log(events) : `<ol class="log" id="log"><li class="none"><span class="quiet" style="grid-column:1/-1">Nothing yet. Use a protected server in your AI app.</span></li></ol>`}`;
+    ${events.length ? log(events) : `<ol class="card log" id="log"><li class="none"><span class="quiet" style="grid-column:1/-1">Nothing yet. Use a protected server in your AI app.</span></li></ol>`}</div>`;
   const seen = events.slice(), pen = document.getElementById("monitor");
   const alarm = (e) => { document.getElementById("alarm").innerHTML = `<div class="alarm"><strong>Stopped ${esc(e.tool || e.server)}</strong><p>${esc(e.server)}. ${esc(reason(e))}</p></div>`; };
   const draw = () => {
@@ -365,26 +352,31 @@ async function live() {
 /* ------------------------------------------------------------ router */
 async function route() {
   if (stream) { stream.close(); stream = null; }
-  clearInterval(ticker); hideTip(); resized.disconnect();
+  clearInterval(ticker); hideTip();
   const [, page, arg] = location.hash.replace(/^#/, "").split("/");
   const name = page || "overview";
   document.querySelectorAll(".bar a[data-nav]").forEach((a) => {
     if (a.dataset.nav === (name === "report" || name === "scans" ? "overview" : name)) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
   try {
-    if (name === "report") await report(decodeURIComponent(arg));
-    else if (name === "scans") await scans();
+    if (name === "report") await browse(decodeURIComponent(arg), Boolean(view.querySelector('.split[data-mode="all"]')));
+    else if (name === "scans") await browse(null, true);
     else if (name === "run") await run();
     else if (name === "servers") await servers();
     else if (name === "live") await live();
-    else await overview();
+    else await browse(null, false);
   } catch (e) {
-    view.innerHTML = `<p class="error">Could not load this page: ${esc(e.message)}. Is <code>pactguard dashboard</code> still running?</p>`;
+    view.innerHTML = `<p class="page error">Could not load this page: ${esc(e.message)}. Is <code>pactguard dashboard</code> still running?</p>`;
   }
   view.focus({ preventScroll: true });
-  window.scrollTo(0, 0);
+  window.scrollTo(0, 0); view.scrollTop = 0;
 }
 window.addEventListener("hashchange", route);
+document.getElementById("theme").onclick = () => {
+  const t = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem("theme", t); } catch (e) { /* the choice just is not remembered */ }
+};
 route();
 
 /* red dot on "Live" when something is blocked while you are elsewhere */

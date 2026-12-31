@@ -4,22 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PactGuard</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314283c'/%3E%3Cpath d='M4 19h8l3-12 4 17 3-5h6' fill='none' stroke='%23fff' stroke-width='2.6' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E">
-<link rel="preload" href="/static/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<script>try { document.documentElement.dataset.theme = localStorage.getItem("theme") || "dark"; } catch (e) { document.documentElement.dataset.theme = "dark"; }</script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 1.500 3.500 4.700V11c0 6.300 3.700 9.600 8.500 11.700 4.800-2.100 8.500-5.400 8.500-11.700V4.700z' fill='%236d7ef0'/%3E%3Cpath d='M7 12.500h2.300l1.900-4.300 2.500 7.300 1.500-3H17' fill='none' stroke='%23fff' stroke-width='1.700' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="preload" href="/static/fonts/hanken-grotesk.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 <a class="skip" href="#view">Skip to content</a>
 <header class="bar">
-  <a class="brand" href="#/" aria-label="PactGuard, home">
-    <svg width="34" height="24" viewBox="0 0 34 24" aria-hidden="true"><path d="M1 14h9l4-12 5 20 4-8h10" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/></svg>
-    PactGuard</a>
+  <a class="brand" href="#/"><svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.500 3.500 4.700V11c0 6.300 3.700 9.600 8.500 11.700 4.800-2.100 8.500-5.400 8.500-11.700V4.700z" fill="var(--accent)"/><path d="M7 12.500h2.300l1.900-4.300 2.500 7.300 1.500-3H17" fill="none" stroke="#fff" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round"/></svg>PactGuard</a>
   <nav aria-label="Main">
     <a href="#/" data-nav="overview">Servers</a>
-    <a href="#/run" data-nav="run">Check a server</a>
     <a href="#/servers" data-nav="servers">Protected</a>
     <a href="#/live" data-nav="live">Live<span class="live-dot" id="live-dot" hidden><span class="vh"> new block</span></span></a>
   </nav>
+  <button class="icon" id="theme" type="button" aria-label="Switch between dark and light"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.800" aria-hidden="true"><circle cx="12" cy="12" r="8.500"/><path d="M12 3.500a8.500 8.500 0 0 1 0 17z" fill="currentColor"/></svg></button>
+  <a class="button" href="#/run" data-nav="run">Check a server</a>
 </header>
 <main id="view" tabindex="-1"></main>
 <script src="/static/app.js"></script>
