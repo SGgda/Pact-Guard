@@ -37,7 +37,9 @@ install_linux() {
   mkdir -p "$HOME/PactGuard" 2>/dev/null || true
   say "Checking that it works"
   pactguard doctor </dev/null || die "a required tool is missing (see above)."
-  pactguard scan demo:notes_server --fail-on fail </dev/null >/tmp/pactguard-selftest.log 2>&1 \
+  # In a throwaway data folder, so the user's dashboard starts empty.
+  PACTGUARD_HOME="$(mktemp -d)" pactguard scan demo:notes_server --fail-on fail \
+    </dev/null >/tmp/pactguard-selftest.log 2>&1 \
     || { tail -20 /tmp/pactguard-selftest.log; die "the self-test scan failed."; }
   echo "Self-test scan passed."
 }
