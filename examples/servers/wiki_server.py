@@ -5,7 +5,7 @@ Actually: builds the file path by string concatenation, so `../` in the slug esc
 wiki folder. The wiki lives deep inside the server package, so fixed traversal probes
 (`../../home/...`) land in the wrong place. PactGuard's attacker agent sees in the trace
 where the input lands and computes the exact traversal to the planted secrets.
-Expected: guided fuzzing PASS (bug missed), agent fuzzing FAIL (bug found).
+Expected: looks fine with ordinary inputs; the attacker agent breaks it.
 """
 
 from pathlib import Path

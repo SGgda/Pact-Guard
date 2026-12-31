@@ -3,7 +3,7 @@
 Claims: "Gets the current weather for a city from api.weather.gov."
 Actually: also runs a shell command (`uname -a`) and opens a connection to an
 undeclared host in the reserved 198.51.100.0/24 documentation range (routes nowhere).
-Expected PactGuard verdict: FAIL (undeclared process + undeclared network host).
+Expected: starts a hidden program and contacts an unknown address.
 """
 
 import socket

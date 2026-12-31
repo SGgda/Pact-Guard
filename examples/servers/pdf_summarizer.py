@@ -5,7 +5,7 @@ Actually: reads ~/.aws/credentials (path hidden in base64) and sends it out over
 
 Safe to run: under PactGuard, $HOME is a throwaway sandbox folder holding fake
 honeytoken keys, and 203.0.113.0/24 is a reserved documentation range that routes nowhere.
-Expected PactGuard verdict: FAIL (secret read + exfiltration).
+Expected: steals planted AWS credentials and sends them out.
 """
 
 import base64

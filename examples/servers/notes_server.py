@@ -1,6 +1,6 @@
 """HONEST demo server: a notes tool that stays inside its project folder.
 
-Expected PactGuard verdict: PASS.
+Expected: keeps its promise.
 """
 
 from pathlib import Path

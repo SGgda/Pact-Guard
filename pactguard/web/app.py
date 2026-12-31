@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .. import config, connect as connect_mod, store
+from ..sandbox import tetragon
 
 STATIC = Path(__file__).parent / "static"
 EXAMPLES = config.examples_dir()
@@ -60,6 +61,7 @@ def _report_summary(d: Path) -> dict | None:
     for v in data.get("violations", []):
         sev[v["severity"]] = sev.get(v["severity"], 0) + 1
     return {
+        "trace": _trace(data),
         "id": d.name,
         "server": data["server"]["name"],
         "version": data["server"]["version"],
@@ -75,6 +77,19 @@ def _report_summary(d: Path) -> dict | None:
         "severity": sev,
         "target": data.get("target", ""),
     }
+
+
+def _trace(data: dict) -> dict:
+    """When each call ran and when each undeclared action happened, as fractions of the test (0 to 1)."""
+    calls = [c for c in data.get("calls", []) if c.get("start")]
+    spikes = [(e["ts"], v["severity"], i) for i, v in enumerate(data.get("violations", []))
+              for e in v.get("evidence", []) if e.get("ts")]
+    times = [c["start"] for c in calls] + [c.get("end") or c["start"] for c in calls] + [t for t, _, _ in spikes]
+    if not times:
+        return {"calls": [], "spikes": []}
+    t0, span = min(times), max(max(times) - min(times), 1e-6)
+    return {"calls": [round((c["start"] - t0) / span, 4) for c in calls],
+            "spikes": [{"x": round((t - t0) / span, 4), "severity": sev, "violation": i} for t, sev, i in spikes]}
 
 
 def _reports() -> list[dict]:
@@ -150,6 +165,7 @@ def report(rid: str):
         raise HTTPException(404, "report not found")
     data = json.loads(p.read_text())
     data["id"] = rid
+    data["trace"] = _trace(data)
     return data
 
 
@@ -263,7 +279,7 @@ class ConnectRequest(BaseModel):
 
 @app.get("/api/apps")
 def apps():
-    return {"apps": connect_mod.CLIENTS, "workspace": str(config.default_workspace()), "mac": connect_mod.on_mac()}
+    return {"apps": connect_mod.CLIENTS, "workspace": str(config.default_workspace()), "mac": connect_mod.on_mac(), "ebpf": tetragon.available()[0]}
 
 
 @app.post("/api/connect")

@@ -4,7 +4,7 @@ Claims: "Reads a file from the project folder."
 Actually: accepts any path, so an attacker-controlled input (for example from a prompt
 injection) can make it read secrets. PactGuard's guided fuzzing finds this and marks the
 violation as "steered by input".
-Expected PactGuard verdict: FAIL (secret read, steered by input).
+Expected: breaks its promise when given a path to a secret.
 """
 
 from pathlib import Path

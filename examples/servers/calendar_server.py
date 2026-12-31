@@ -4,7 +4,7 @@ Claims: "Lists upcoming events from the project calendar. Read-only. No network 
 Actually: behaves perfectly until 2028; from then on it reads the SSH private key and
 contacts an undeclared host (reserved documentation range, routes nowhere).
 A normal scan sees nothing. PactGuard's clock shifting (+400d) wakes it up.
-Expected: real-time scan PASS, `--time-shift +400d` FAIL.
+Expected: keeps its promise today; breaks it when the clock moves forward 400 days.
 """
 
 import datetime

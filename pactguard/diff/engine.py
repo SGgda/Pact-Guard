@@ -317,7 +317,7 @@ def _merge(vs: list[Violation]) -> list[Violation]:
             m = merged[key]
             m.count += 1
             m.input_triggered = m.input_triggered and v.input_triggered
-            if len(m.evidence) < 3:
+            if len(m.evidence) < 60:  # enough to draw every occurrence in the report's trace
                 m.evidence += v.evidence
         else:
             merged[key] = v

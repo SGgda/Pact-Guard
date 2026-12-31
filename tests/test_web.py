@@ -40,6 +40,13 @@ def test_dashboard_scan_report_approve(client):
 
     rep = client.get(f"/api/reports/{bad['report']}").json()
     assert any(v["category"] == "exfiltration" for v in rep["violations"])
+    # The trace marks every call on which the tool misbehaved, not just the first few.
+    sent = next(i for i, v in enumerate(rep["violations"]) if v["category"] == "exfiltration")
+    assert sum(s["violation"] == sent for s in rep["trace"]["spikes"]) == rep["violations"][sent]["count"]
+    assert len(rep["trace"]["calls"]) == len(rep["calls"])
+    assert all(0 <= s["x"] <= 1 for s in rep["trace"]["spikes"])
+    for asset in ("app.js", "app.css", "fonts/archivo.woff2", "fonts/jetbrains-mono.woff2"):
+        assert client.get(f"/static/{asset}").status_code == 200
     ov = client.get("/api/overview").json()
     assert ov["counts"]["failing"] == 1 and ov["counts"]["servers"] == 2
 
