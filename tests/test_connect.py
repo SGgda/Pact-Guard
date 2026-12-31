@@ -207,3 +207,45 @@ def test_mac_runs_a_protected_server_and_notifies(mac):
             break
         time.sleep(0.1)
     assert "not_a_tool" in (mac.tmp / "notifications").read_text()
+
+
+@pytest.mark.parametrize("fixed_by", ["already", "config", "bind", "nothing"])
+def test_mac_installer_makes_the_shared_folder_visible(tmp_path, fixed_by):
+    """Runs the real install.sh as if on a Mac, with a stand-in OrbStack."""
+    home, bin_ = tmp_path / "home", tmp_path / "bin"
+    home.mkdir()
+    bin_.mkdir()
+    log = tmp_path / "log"
+    seen = tmp_path / "visible"
+    if fixed_by == "already":
+        seen.touch()
+
+    def tool(name, text):
+        (bin_ / name).write_text("#!/bin/bash\n" + text)
+        (bin_ / name).chmod(0o755)
+    tool("uname", "echo Darwin")
+    tool("orb", f"""echo "$@" >> {log}
+case "$*" in
+  list) echo "pactguard-app running" ;;
+  *"config set"*) [ {fixed_by} = config ] && touch {seen} ;;
+  *"mount --bind"*) [ {fixed_by} = bind ] && touch {seen} ;;
+  *" test -f "*) [ -e {seen} ] && [ -f "${{@: -1}}" ] ;;
+  *"bash -s"*) cat > /dev/null ;;
+esac""")
+    r = subprocess.run(["bash", str(ROOT / "install.sh")], capture_output=True, text=True, timeout=30,
+                       env={"HOME": str(home), "PATH": f"{bin_}:/usr/bin:/bin", "PACTGUARD_LOCAL": str(ROOT)})
+    calls = log.read_text()
+    assert ("config set machine.pactguard-app.mounts" in calls) == (fixed_by != "already")
+    assert ("mount --bind" in calls) == (fixed_by in ("bind", "nothing"))
+    if fixed_by == "nothing":
+        assert r.returncode != 0 and "cannot see" in r.stderr
+    else:
+        assert r.returncode == 0, r.stderr
+        assert "PactGuard is ready" in r.stdout and os.access(home / ".local/bin/pactguard", os.X_OK)
+    assert list((home / "PactGuard").iterdir()) == []
+
+
+def test_unusable_folder_is_a_clear_message(linux):
+    (linux / "file").write_text("x")
+    with pytest.raises(connect.ConnectError, match="cannot use the folder"):
+        connect.connect("notes", "cursor", str(linux / "file" / "sub"))

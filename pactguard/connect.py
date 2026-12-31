@@ -126,7 +126,12 @@ def check_workspace(workspace: str | None) -> str:
         raise ConnectError(f"On a Mac, servers can only use folders inside {shared}.")
     if ws in ("/", os.path.expanduser("~")):
         raise ConnectError("Pick a folder made for this, not your whole home folder.")
-    Path(ws).mkdir(parents=True, exist_ok=True)
+    try:
+        Path(ws).mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise ConnectError(f"PactGuard cannot use the folder {ws} ({e.strerror}). "
+                           + ("Run the installer again to repair the shared folder." if on_mac() else
+                              "Pick another folder.")) from e
     return ws
 
 

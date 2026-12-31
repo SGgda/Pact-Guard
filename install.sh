@@ -48,6 +48,30 @@ fetch() {  # path in the repository, destination
   if [ -n "${PACTGUARD_LOCAL:-}" ]; then cp "$PACTGUARD_LOCAL/$1" "$2"; else curl -fsSL "$RAW/$1" -o "$2"; fi
 }
 
+# OrbStack shows shared folders under /mnt/mac by default. PactGuard needs ~/PactGuard at the same
+# path as on the Mac, so that paths mean the same thing to the AI app and to the server.
+folder_visible() {
+  local mark=".pactguard-check-$$" ok=1
+  echo ok > "$HOME/PactGuard/$mark"
+  "$1" -m "$MACHINE" test -f "$HOME/PactGuard/$mark" </dev/null >/dev/null 2>&1 && ok=0
+  rm -f "$HOME/PactGuard/$mark"
+  return $ok
+}
+
+share_folder() {
+  local orb="$1" dir="$HOME/PactGuard"
+  folder_visible "$orb" && return
+  say "Sharing ~/PactGuard with the machine"
+  "$orb" config set "machine.$MACHINE.mounts" "$dir:$dir" </dev/null || true
+  "$orb" restart "$MACHINE" </dev/null || true
+  folder_visible "$orb" && return
+  # Fallback: show the default location at the Mac path too, now and after every restart.
+  "$orb" -m "$MACHINE" sudo sh -c 'set -e; mkdir -p "$1"
+    grep -qF " $1 none bind" /etc/fstab || echo "/mnt/mac$1 $1 none bind,nofail 0 0" >> /etc/fstab
+    mount --bind "/mnt/mac$1" "$1"' sh "$dir" </dev/null || true
+  folder_visible "$orb" || die "the machine cannot see $dir. Send us the output of: orb config show"
+}
+
 install_mac() {
   local orb="" p tmp
   for p in "$(command -v orb || true)" /usr/local/bin/orb /opt/homebrew/bin/orb "$HOME/.orbstack/bin/orb"; do
@@ -60,9 +84,10 @@ install_mac() {
     say "Updating PactGuard in the machine '$MACHINE'"
   else
     say "Creating an isolated Linux machine '$MACHINE' (shares only ~/PactGuard)"
-    "$orb" create --isolated --mount "$HOME/PactGuard" ubuntu:noble "$MACHINE" </dev/null \
+    "$orb" create --isolated --mount "$HOME/PactGuard:$HOME/PactGuard" ubuntu:noble "$MACHINE" </dev/null \
       || die "could not create the machine. If OrbStack does not know --isolated or --mount, update it (OrbStack menu, Check for Updates) and run this again."
   fi
+  share_folder "$orb"
   tmp="$(mktemp)"
   fetch install.sh "$tmp"
   "$orb" -m "$MACHINE" /usr/bin/env "PACTGUARD_REPO=$REPO" "PACTGUARD_REF=$REF" bash -s < "$tmp"
